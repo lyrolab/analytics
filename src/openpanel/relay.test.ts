@@ -122,6 +122,26 @@ describe("relayWebEvent", () => {
     expect(outcome).toBe("malformed")
   })
 
+  it("takes the low sample rate of an event declared with one", async () => {
+    const send = (declared: number, sample_rate: number) =>
+      relay({
+        catalog: defineCatalog({
+          "cart.scrolled": {
+            ...catalog["cart.opened"],
+            sampleRate: declared,
+          },
+        }),
+        body: { event: "cart.scrolled", properties: { sample_rate } },
+      })
+    expect((await send(0.0005, 0.0005)).messages).toMatchObject([
+      { sampleRate: 0.0005 },
+    ])
+    // The web app also sends a tenth of its accounts.
+    expect((await send(0.005, 0.0005)).outcome).toBe("forwarded")
+    expect((await send(0.0005, 1e-300)).outcome).toBe("malformed")
+    expect((await send(0, 1e-300)).outcome).toBe("malformed")
+  })
+
   it.each(["denied", "unknown", undefined, "GRANTED"])(
     "drops everything when consent is %s",
     async (consent) => {

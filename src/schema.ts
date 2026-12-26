@@ -88,7 +88,7 @@ export const p = {
   /** One member of a closed set. */
   enum: <const V extends readonly string[]>(values: V): Property<V[number]> =>
     property({ ...base, kind: "enum", values }),
-  /** A list whose members all come from a closed set. */
+  /** A list whose members all come from a closed set. It holds at most as many items as the set. */
   enumList: <const V extends readonly string[]>(
     values: V,
   ): Property<V[number][]> => property({ ...base, kind: "enum_list", values }),

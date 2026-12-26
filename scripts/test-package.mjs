@@ -159,9 +159,9 @@ async function checkBundle(directory) {
       build: { write: false, rollupOptions: { input: mistake } },
     }),
   ]
-  for (const mistaken of builds) {
-    await assert.rejects(mistaken, /relayWebEvent/)
-  }
+  await Promise.all(
+    builds.map((mistaken) => assert.rejects(mistaken, /relayWebEvent/)),
+  )
   console.log("  esbuild and Vite refuse the server entry point")
 }
 

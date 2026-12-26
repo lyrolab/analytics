@@ -37,10 +37,10 @@ export type RelayOutcome =
   | "adapter_failed"
 
 /**
- * The lowest sample rate taken from a browser. A count is scaled by the inverse of the rate, so a
- * made-up one close to zero would drown every real event.
+ * The lowest sample rate taken from a browser, as a share of the rate the catalog declares. A count
+ * is scaled by the inverse of the rate, so a made-up one close to zero would drown every real event.
  */
-const MIN_SAMPLE_RATE = 0.001
+const MIN_RATE_SHARE = 0.001
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -78,7 +78,9 @@ const messageFrom = (
 
   const { event_version: _, sample_rate, ...declared } = kept
   const sampleRate = typeof sample_rate === "number" ? sample_rate : 1
-  if (sampleRate < MIN_SAMPLE_RATE) return "malformed"
+  // An event declared at 0 is switched off: the floor must not fall to 0 with it.
+  const lowest = MIN_RATE_SHARE * (definition.sampleRate || 1)
+  if (sampleRate < lowest) return "malformed"
   return {
     type: "track",
     id: globalThis.crypto.randomUUID(),

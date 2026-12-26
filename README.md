@@ -18,7 +18,7 @@ No runtime dependency. ES modules and CommonJS. Node 20 or later on the server.
 | `@lyrolab/analytics/openpanel/server` | `createOpenPanelServerAdapter`, `relayWebEvent`                       |
 | `@lyrolab/analytics/testing`          | `createTestAnalytics`, memory adapter, adapter conformance cases      |
 
-A browser bundle that imports the server entry point fails to build.
+A browser bundle never contains the server entry point: a named import from it fails the build.
 
 ## Install
 
@@ -226,7 +226,8 @@ can count. `forwarded` means handed to the adapter: a failed delivery goes to th
 To send only a share of the accounts, pass `accountShare: 0.2`. An account is kept or dropped whole,
 and `sample_rate` tells OpenPanel, so counts can be scaled back. Wrap the server's own adapter in
 `adapter && createUserSamplingAdapter(adapter, 0.2)` to keep the same accounts there, and give the relay the
-unwrapped one. The relay refuses a `sample_rate` below 0.001 from a browser.
+unwrapped one. The relay refuses a `sample_rate` from a browser that is below a
+thousandth of the rate the catalog declares.
 
 ## 4. Set up the web app
 
