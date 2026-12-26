@@ -211,6 +211,13 @@ const beforeSend: BeforeSend = (message) => {
 <AnalyticsProvider provider={provider} consent="granted" beforeSend={beforeSend}>
 ```
 
+By default, OpenPanel receives the full address and the title of each page. Only parameters that look like a code, a token or an email are removed, so a search in `?q=`, an id in a path or a name in a title is sent. To send routes only, which leaves out the referrer and `utm_` parameters too:
+
+```tsx
+const beforeSend: BeforeSend = (message) =>
+  message.page ? { ...message, page: { route: message.page.route } } : message
+```
+
 ## React Native
 
 The same components and hooks, with the screens of Expo Router:
@@ -336,6 +343,17 @@ openPanel({ clientId, apiUrl: "https://api.shop.example/insights" })
 ```
 
 The route is yours, with its rate limit and access rules. It must accept signed-out visitors and, on another domain than the app, allow that domain with CORS. Behind a proxy, set Express's `trust proxy` so that `request.ip` is the visitor's.
+
+If OpenPanel itself is behind a proxy that asks for headers, such as a service token, give them to the relay:
+
+```ts
+openPanelRelay({
+  apiUrl: process.env.OPENPANEL_API_URL!,
+  headers: { "X-Service-Token": process.env.SERVICE_TOKEN! },
+})
+```
+
+They are added to every request, and a visitor cannot replace them. `openPanel` takes the same `headers` on a server. Never set them in a browser, where they would be public.
 
 ## Test
 

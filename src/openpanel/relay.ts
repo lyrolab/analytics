@@ -1,3 +1,5 @@
+import { usableHeaders } from "./headers.js"
+
 /** What the relay reads from a request. An Express request fits as it is. */
 export interface RelayRequest {
   body: unknown
@@ -30,20 +32,30 @@ const wait = (delay: number) =>
 
 /**
  * Forwards what browsers send to an OpenPanel they cannot reach, with the visitor's
- * address and browser headers. Retries, never throws and never adds a secret.
+ * address and browser headers. Retries, never throws and adds no secret but your `headers`.
  */
 export function openPanelRelay({
   apiUrl,
+  headers: configured,
 }: {
   apiUrl: string
+  /** Added to every request, over those of the visitor. For a proxy in front of OpenPanel. */
+  headers?: Record<string, string>
 }): (request: RelayRequest) => Promise<void> {
+  const added = configured && usableHeaders(configured)
+  // Even one that is left out is not the visitor's to set.
+  const reserved = Object.keys(configured ?? {}).map((name) =>
+    name.toLowerCase(),
+  )
+  const fromVisitor = FORWARDED.filter((name) => !reserved.includes(name))
   return async ({ body, headers, ip }) => {
     const forwarded = new Headers({ "content-type": "application/json" })
-    for (const name of FORWARDED) {
+    for (const name of fromVisitor) {
       const value = headers[name]
       if (value) forwarded.set(name, String(value))
     }
     if (ip) forwarded.set("openpanel-client-ip", ip)
+    added?.forEach((value, name) => forwarded.set(name, value))
     const content = typeof body === "string" ? body : JSON.stringify(body)
 
     for (let attempt = 1; ; attempt += 1) {
@@ -53,6 +65,8 @@ export function openPanelRelay({
           method: "POST",
           headers: forwarded,
           body: content,
+          // A login page must neither receive the headers nor pass for OpenPanel.
+          redirect: added ? "manual" : "follow",
           signal: AbortSignal.timeout(TIMEOUT_MS),
         })
         await response.body?.cancel()

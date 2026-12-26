@@ -1,19 +1,28 @@
+import { inspect } from "node:util"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Message } from "../src/index.js"
 import { openPanel, type OpenPanelOptions } from "../src/openpanel/index.js"
 import { withoutSecrets } from "../src/openpanel/page-address.js"
 
-const requests: { url: string; headers: Headers; body: unknown }[] = []
+const requests: {
+  url: string
+  headers: Headers
+  body: unknown
+  redirect?: RequestRedirect
+}[] = []
+let answers: number[]
 
 beforeEach(() => {
   requests.length = 0
+  answers = []
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     requests.push({
       url,
       headers: new Headers(init.headers),
       body: JSON.parse(String(init.body)),
+      redirect: init.redirect,
     })
-    return new Response("{}", { status: 200 })
+    return new Response("{}", { status: answers.shift() ?? 200 })
   })
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -214,6 +223,46 @@ it("uses the address, the credentials and the user agent of the app", async () =
   expect(headers.get("openpanel-client-id")).toBe("client")
   expect(headers.get("openpanel-client-secret")).toBe("secret")
   expect(headers.get("user-agent")).toBe("Mozilla/5.0 (iPhone)")
+})
+
+it("adds the configured headers to every attempt, whatever their case", async () => {
+  answers = [503]
+  await send(
+    { ...context(), type: "track", event },
+    {
+      userAgent: async () => "Mozilla/5.0",
+      headers: {
+        "X-Service-Token": "token",
+        "USER-AGENT": "server",
+        "content-type": "application/json",
+      },
+    },
+  )
+
+  expect(requests).toHaveLength(2)
+  for (const { headers, redirect } of requests) {
+    expect(headers.get("x-service-token")).toBe("token")
+    expect(headers.get("user-agent")).toBe("server")
+    expect(headers.get("content-type")).toBe("application/json")
+    expect(headers.get("openpanel-client-id")).toBe("client")
+    // The login page of a proxy would receive them.
+    expect(redirect).toBe("manual")
+  }
+})
+
+it("sends without a header that is not valid, and never logs its value", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {})
+  await send(
+    { ...context(), type: "track", event },
+    { headers: { "X-Broken": "hidden\nvalue", "X-Service-Token": "token" } },
+  )
+
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.headers.get("x-service-token")).toBe("token")
+  expect(error).toHaveBeenCalledOnce()
+  expect(inspect(error.mock.calls)).toContain("X-Broken")
+  expect(inspect(error.mock.calls)).not.toContain("hidden")
+  error.mockRestore()
 })
 
 it("still sends when the user agent cannot be read", async () => {
