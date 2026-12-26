@@ -1,5 +1,6 @@
 // Packs the library, installs the tarball in throwaway projects and checks that its types and its
 // imports work in each: an ES module server, two CommonJS servers and a bundled web app.
+// Also prints what each entry point adds to a web app.
 import { build } from "esbuild"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -9,177 +10,201 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { build as viteBuild } from "vite"
+import { gzipSync } from "node:zlib"
 
 const run = promisify(execFile)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc")
+const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
 
-const CATALOG = `
-const catalog = defineCatalog({
-  "order.created": event({ emitter: "server", properties: { is_first: p.boolean() } }),
-  "checkout.started": event({ emitter: "web" }),
-})
-`
+/** The versions this repository is tested with. */
+const versionsOf = (...names) =>
+  names.map((name) => `${name}@${manifest.devDependencies[name]}`)
 
 const SERVER = `
-import { createAnalyticsClient, defineCatalog, event, p } from "@lyrolab/analytics"
 import {
-  createOpenPanelServerAdapter,
-  relayWebEvent,
-  type RelayOutcome,
-} from "@lyrolab/analytics/openpanel/server"
-import { createTestAnalytics } from "@lyrolab/analytics/testing"
-${CATALOG}
-const adapter = createOpenPanelServerAdapter({
-  apiUrl: "https://openpanel.example.com/api",
-  clientId: "client-1",
-  clientSecret: "secret-1",
-  onError: (error) => { const reason: string = error.reason; void reason },
-})
-const client = createAnalyticsClient({ catalog, source: "server", adapter })
-// Consent is unknown, so nothing leaves.
-client.track("order.created", { is_first: true }, { userId: "user-1" })
-// @ts-expect-error -- a web event is not the server's to send
-void (() => client.track("checkout.started", {}))
-// @ts-expect-error -- the property has the wrong type
-void (() => client.track("order.created", { is_first: "yes" }))
+  type Analytics, createAnalytics, createTestProvider, defineEvent, type Message, type Provider,
+} from "@lyrolab/analytics"
+import { AnalyticsModule, AnalyticsService } from "@lyrolab/analytics/nestjs"
+import { openPanel, openPanelRelay } from "@lyrolab/analytics/openpanel"
 
-const test = createTestAnalytics({ catalog, source: "server", userId: "user-1" })
-test.client.track("order.created", { is_first: true })
-const outcome: Promise<RelayOutcome> = relayWebEvent({
-  catalog, adapter, body: null, userId: null, consent: "granted",
+const orderPaid = defineEvent<{ order_id: string }>("order_paid")
+const provider: Provider = openPanel({ clientId: "client", clientSecret: "secret" })
+const relay = openPanelRelay({ apiUrl: "https://openpanel.example" })
+const analyticsModule = AnalyticsModule.forRoot({
+  provider,
+  context: (request: { user?: { id: string } }) => ({ userId: request.user?.id }),
 })
-void outcome.then((value) => {
-  if (value !== "malformed" || test.events().length !== 1) throw new Error("wrong result")
+// @ts-expect-error -- the property has the wrong type
+void (() => orderPaid({ order_id: 1 }))
+
+const test = createTestProvider()
+const analytics: Analytics = new AnalyticsService({ provider: test })
+analytics.track(orderPaid({ order_id: "o1" }), { userId: "u1", revenue: 4990 })
+void createAnalytics({ provider: test }).flush().then(() => {
+  const [message]: Message[] = test.messages
+  if (message?.userId !== "u1" || analyticsModule.global !== true || typeof relay !== "function")
+    throw new Error("wrong result")
   console.log("ok")
 })
 `
 
 const WEB = `
-import { createAnalyticsClient, defineCatalog, event, p } from "@lyrolab/analytics"
-import { createOpenPanelWebAdapter } from "@lyrolab/analytics/openpanel/web"
-${CATALOG}
-export const analytics = createAnalyticsClient({
-  catalog,
-  source: "web",
-  adapter: createOpenPanelWebAdapter({ getAuthHeaders: async () => ({ authorization: "x" }) }),
+import { createRootRoute, Outlet } from "@tanstack/react-router"
+import { defineEvent } from "@lyrolab/analytics"
+import { openPanel } from "@lyrolab/analytics/openpanel"
+import {
+  AnalyticsProvider, Identify, trackClick, usePageView, useTrack, useTrackView, useTrackVisible,
+} from "@lyrolab/analytics/react"
+import { PageViews } from "@lyrolab/analytics/tanstack-router"
+
+const added = defineEvent<{ id: string }>("added")
+const provider = openPanel({ clientId: "client" })
+
+function Page() {
+  const track = useTrack()
+  const ref = useTrackVisible(added({ id: "1" }))
+  useTrackView(null)
+  usePageView(null)
+  return <button ref={ref} {...trackClick(added({ id: "1" }))} onFocus={() => track(added({ id: "2" }))} />
+}
+
+export const Route = createRootRoute({
+  component: () => (
+    <AnalyticsProvider provider={provider} consent="granted">
+      <Identify user={{ id: "u1" }} groups={[{ id: "g1" }]} />
+      <PageViews />
+      <Page />
+      <Outlet />
+    </AnalyticsProvider>
+  ),
 })
-analytics.track("checkout.started", {})
+// @ts-expect-error -- every app states its choice about consent
+void (() => <AnalyticsProvider provider={provider} />)
 `
 
-/** `types: []` and library checks on: the declarations must stand without Node or DOM types. */
-const tsconfig = ({ globals = true, ...options }) =>
-  JSON.stringify({
-    compilerOptions: {
-      target: "ES2022",
-      lib: ["ES2022"],
-      types: [],
-      strict: true,
-      skipLibCheck: false,
-      ...options,
-    },
-    files: globals ? ["index.ts", "globals.d.ts"] : ["index.ts"],
-  })
-
-const GLOBALS = "declare const console: { log(line: string): void }\n"
+const nest = versionsOf(
+  "@nestjs/common",
+  "@types/node",
+  "reflect-metadata",
+  "rxjs",
+)
 
 const consumers = [
   {
     name: "ES module server",
     type: "module",
     source: SERVER,
-    options: { module: "NodeNext" },
+    dependencies: nest,
+    options: { module: "NodeNext", types: ["node"] },
   },
   {
     name: "CommonJS server",
     type: "commonjs",
     source: SERVER,
-    options: { module: "Node16" },
+    dependencies: nest,
+    options: { module: "Node16", types: ["node"] },
   },
   {
     name: "CommonJS server with the older module resolution",
     type: "commonjs",
     source: SERVER,
+    dependencies: nest,
     options: {
       module: "CommonJS",
       moduleResolution: "Node10",
       ignoreDeprecations: "6.0",
+      types: ["node"],
     },
   },
   {
     name: "bundled web app",
     type: "module",
     source: WEB,
+    dependencies: versionsOf(
+      "@tanstack/react-router",
+      "@types/react",
+      "react",
+      "react-dom",
+    ),
     options: {
       module: "ESNext",
       moduleResolution: "Bundler",
-      lib: ["ES2022", "DOM"],
-      globals: false,
+      lib: ["ES2022", "DOM", "DOM.Iterable"],
+      jsx: "react-jsx",
       noEmit: true,
     },
-    check: checkBundle,
+    check: checkBundles,
   },
 ]
 
-async function checkBundle(directory) {
-  const outfile = join(directory, "bundle.js")
-  await build({
-    entryPoints: [join(directory, "index.ts")],
+const FRAMEWORKS = ["react", "react/jsx-runtime", "@tanstack/react-router"]
+
+const bundle = async (directory, contents) => {
+  const { outputFiles } = await build({
+    stdin: { contents, resolveDir: directory, loader: "tsx" },
     bundle: true,
     platform: "browser",
+    format: "esm",
     minify: true,
-    outfile,
+    write: false,
+    external: FRAMEWORKS,
     logLevel: "silent",
   })
-  const bundle = await readFile(outfile, "utf8")
-  assert.match(bundle, /api\/analytics/)
-  assert.doesNotMatch(bundle, /client-secret|__geo|account_mismatch/)
-  console.log(`  bundle: ${bundle.length} bytes, no server code`)
+  return outputFiles[0].text
+}
 
-  // A web build that imports the server entry point by mistake must fail.
-  const mistake = join(directory, "mistake.js")
-  await writeFile(
-    mistake,
-    `import { relayWebEvent } from "@lyrolab/analytics/openpanel/server"
-    console.log(relayWebEvent)`,
+async function checkBundles(directory) {
+  const app = await bundle(directory, WEB)
+  // Neither the relay nor the entry points an app does not import.
+  assert.doesNotMatch(app, /openpanel-client-ip|AsyncLocalStorage|expo-router/)
+
+  const entries = ["", "/react", "/tanstack-router", "/openpanel"]
+  const sizes = await Promise.all(
+    entries.map((entry) =>
+      bundle(directory, `export * from "@lyrolab/analytics${entry}"`),
+    ),
   )
-  const builds = [
-    build({
-      entryPoints: [mistake],
-      bundle: true,
-      platform: "browser",
-      write: false,
-      logLevel: "silent",
-    }),
-    viteBuild({
-      root: directory,
-      configFile: false,
-      logLevel: "silent",
-      build: { write: false, rollupOptions: { input: mistake } },
-    }),
-  ]
-  await Promise.all(
-    builds.map((mistaken) => assert.rejects(mistaken, /relayWebEvent/)),
+  const print = (name, code) =>
+    console.log(
+      `  ${name}: ${code.length} bytes, ${gzipSync(code).length} gzipped`,
+    )
+  entries.forEach((entry, index) =>
+    print(`@lyrolab/analytics${entry}`, sizes[index]),
   )
-  console.log("  esbuild and Vite refuse the server entry point")
+  print("all that a web app uses", app)
 }
 
 const checkConsumer = async (workspace, tarball, consumer, index) => {
   const directory = join(workspace, `consumer-${index}`)
+  const file = consumer.source === WEB ? "index.tsx" : "index.ts"
   await mkdir(directory)
   await Promise.all([
     writeFile(
       join(directory, "package.json"),
       JSON.stringify({ private: true, type: consumer.type }),
     ),
-    writeFile(join(directory, "tsconfig.json"), tsconfig(consumer.options)),
-    writeFile(join(directory, "globals.d.ts"), GLOBALS),
-    writeFile(join(directory, "index.ts"), consumer.source),
+    writeFile(
+      join(directory, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          lib: ["ES2022"],
+          types: [],
+          strict: true,
+          skipLibCheck: true,
+          ...consumer.options,
+        },
+        files: [file],
+      }),
+    ),
+    writeFile(join(directory, file), consumer.source),
   ])
-  await run("npm", ["install", "--no-audit", "--no-fund", tarball], {
-    cwd: directory,
-  })
+  await run(
+    "npm",
+    ["install", "--no-audit", "--no-fund", tarball, ...consumer.dependencies],
+    { cwd: directory },
+  )
   await run(process.execPath, [tsc, "-p", "."], { cwd: directory })
   if (consumer.check) await consumer.check(directory)
   else {

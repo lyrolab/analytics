@@ -1,77 +1,82 @@
-import type { ConsentState } from "./definition.js"
-import type { PropertyValue } from "./schema.js"
+import type { AnalyticsEvent } from "./events.js"
+
+/** A signed-in person. Only `id` is required; the rest is stored on their profile. */
+export interface User {
+  id: string
+  email?: string
+  firstName?: string
+  lastName?: string
+  avatar?: string
+  /** Anything else to know about the person: plan, role, sign-up date. */
+  properties?: object
+}
+
+/** An organisation, a team, a workspace. */
+export interface GroupProfile {
+  id: string
+  /** The kind of group, such as `"organization"`. */
+  type: string
+  name: string
+  properties?: object
+}
+
+/** A group by id alone, or with the profile to store for it. */
+export type Group = { id: string; type?: never; name?: never } | GroupProfile
+
+/** A user, the groups they belong to, and what to store about both. */
+export interface Identity {
+  /** `null` is an anonymous visitor. Left out, it says nothing about the user. */
+  user?: User | null
+  groups?: Group[]
+}
+
+/** The page or screen a person is on. */
+export interface Page {
+  /** The route as written in the router: `/products/$productId`. */
+  route: string
+  /** The full address on the web, the path in a native app. Without it, only the route is sent. */
+  url?: string
+  title?: string
+  referrer?: string
+}
+
+interface MessageContext {
+  timestamp: Date
+  /** `null` for an anonymous visitor. */
+  userId: string | null
+  groupIds: string[]
+  /** `null` when the message comes from a server or before the first page view. */
+  page: Page | null
+}
+
+/** One thing about to be sent. */
+export type Message = MessageContext &
+  (
+    | { type: "track"; event: AnalyticsEvent; revenue?: number }
+    | { type: "page"; page: Page; properties: object }
+    /** Also says that the user belongs to `groupIds`. */
+    | { type: "identify"; user: User }
+    | { type: "group"; group: GroupProfile }
+  )
 
 /**
- * What an adapter receives. The shapes follow the track / identify / page / group calls that
- * analytics tools and event routers already share, so an adapter is a mapping, not a design.
+ * Sees every message before it leaves. Returns it, changed or not, or `null` to drop it.
+ * If it throws, the message is dropped and the error logged.
  */
+export type BeforeSend = (
+  message: Message,
+) => Message | null | Promise<Message | null>
 
-export type AnalyticsSource = "web" | "server"
-
-/** Who an event is about. A visitor with no account has neither id unless the host supplies one. */
-export interface Actor {
-  readonly userId: string | null
-  readonly anonymousId: string | null
+/** Where messages go. */
+export interface Provider {
+  send(message: Message): void | Promise<void>
 }
 
-interface MessageBase {
-  /** Unique per message. */
-  readonly id: string
-  /**
-   * True when the caller supplied `id`, as a job that may run twice does: a tool deduplicates on
-   * it. When false, `id` and `timestamp` were generated as the call was made.
-   */
-  readonly stableId: boolean
-  /** When it happened. */
-  readonly timestamp: Date
-  readonly source: AnalyticsSource
-  readonly actor: Actor
+export interface AnalyticsOptions {
+  /** `null` sends nothing. */
+  provider: Provider | null
+  beforeSend?: BeforeSend
 }
 
-export interface TrackMessage extends MessageBase {
-  readonly type: "track"
-  readonly event: string
-  /** Schema version of `properties`, from the catalog. */
-  readonly version: number
-  readonly properties: Readonly<Record<string, PropertyValue>>
-  /** Share of actors kept for this event. Below 1, an adapter forwards it so counts can be weighted. */
-  readonly sampleRate: number
-}
-
-/** The session now belongs to `actor.userId`. Sent before that account's first message. */
-export interface IdentifyMessage extends MessageBase {
-  readonly type: "identify"
-  readonly traits: Readonly<Record<string, PropertyValue>>
-}
-
-export interface PageMessage extends MessageBase {
-  readonly type: "page"
-  /** A route name, never a URL: paths hold ids. */
-  readonly name: string
-  readonly properties: Readonly<Record<string, PropertyValue>>
-}
-
-export interface GroupMessage extends MessageBase {
-  readonly type: "group"
-  readonly groupType: string
-  readonly groupId: string
-  readonly traits: Readonly<Record<string, PropertyValue>>
-}
-
-/** The session no longer belongs to an account. Forget the identity before the next message. */
-export interface ResetMessage extends MessageBase {
-  readonly type: "reset"
-}
-
-export interface ConsentMessage extends MessageBase {
-  readonly type: "consent"
-  readonly consent: ConsentState
-}
-
-export type AnalyticsMessage =
-  | TrackMessage
-  | IdentifyMessage
-  | PageMessage
-  | GroupMessage
-  | ResetMessage
-  | ConsentMessage
+export const isGroupProfile = (group: Group): group is GroupProfile =>
+  group.type !== undefined

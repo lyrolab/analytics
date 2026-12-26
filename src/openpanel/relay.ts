@@ -1,119 +1,72 @@
-import type { AnalyticsAdapter } from "../adapter.js"
-import { isUserSampledIn } from "../adapters/user-sampling.js"
-import type { Catalog, ConsentStatus } from "../definition.js"
-import type { TrackMessage } from "../messages.js"
-import { outgoingProperties } from "../outgoing.js"
-
+/** What the relay reads from a request. An Express request fits as it is. */
 export interface RelayRequest {
-  readonly catalog: Catalog
-  /** The server adapter. `null` when no tool is configured: every event is then dropped. */
-  readonly adapter: AnalyticsAdapter | null
-  /** The parsed JSON body of the request, as it came. */
-  readonly body: unknown
-  /** The account of the server's own session, `null` for a visitor. Never read it from the body. */
-  readonly userId: string | null
-  /** The answer of that account, or of that visitor, as the server knows it. */
-  readonly consent: ConsentStatus
-  /**
-   * Share of accounts whose events are forwarded, from 0 to 1; all of them by default. An account
-   * is kept whole or dropped whole. Visitors are not sampled. Set it here or with
-   * `createUserSamplingAdapter`, not both: the rate would be applied twice.
-   */
-  readonly accountShare?: number
+  body: unknown
+  headers: Record<string, string | string[] | undefined>
+  /** The address of the visitor. */
+  ip?: string
 }
 
-/** `forwarded` when the adapter was handed the event, or why it was dropped. */
-export type RelayOutcome =
-  | "forwarded"
-  | "no_adapter"
-  | "malformed"
-  | "unknown_event"
-  | "wrong_emitter"
-  | "version_mismatch"
-  | "consent"
-  | "account_mismatch"
-  | "no_account"
-  | "sampled_out"
-  | "adapter_failed"
+// What OpenPanel reads to authorise a browser, to know its device and to tell people from robots.
+const FORWARDED = [
+  "openpanel-client-id",
+  "openpanel-sdk-name",
+  "openpanel-sdk-version",
+  "origin",
+  "user-agent",
+  "accept-language",
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
+  "sec-fetch-dest",
+  "sec-fetch-mode",
+  "sec-fetch-site",
+]
+const ATTEMPTS = 3
+const RETRY_AFTER_MS = 500
+const TIMEOUT_MS = 10_000
+
+const wait = (delay: number) =>
+  new Promise((resolve) => setTimeout(resolve, delay))
 
 /**
- * The lowest sample rate taken from a browser, as a share of the rate the catalog declares. A count
- * is scaled by the inverse of the rate, so a made-up one close to zero would drown every real event.
+ * Forwards what browsers send to an OpenPanel they cannot reach, with the visitor's
+ * address and browser headers. Retries, never throws and never adds a secret.
  */
-const MIN_RATE_SHARE = 0.001
+export function openPanelRelay({
+  apiUrl,
+}: {
+  apiUrl: string
+}): (request: RelayRequest) => Promise<void> {
+  return async ({ body, headers, ip }) => {
+    const forwarded = new Headers({ "content-type": "application/json" })
+    for (const name of FORWARDED) {
+      const value = headers[name]
+      if (value) forwarded.set(name, String(value))
+    }
+    if (ip) forwarded.set("openpanel-client-ip", ip)
+    const content = typeof body === "string" ? body : JSON.stringify(body)
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-
-const messageFrom = (
-  request: RelayRequest,
-): TrackMessage | Exclude<RelayOutcome, "forwarded"> => {
-  const { catalog, body, accountShare = 1 } = request
-  if (!isRecord(body) || typeof body.event !== "string") return "malformed"
-  const { event, properties = {}, userId: claimed } = body
-  if (!isRecord(properties)) return "malformed"
-
-  const kept = outgoingProperties(catalog, event, properties)
-  if (kept === null) return "unknown_event"
-  const definition = catalog[event]
-  if (definition.emitter === "server") return "wrong_emitter"
-  // A page loaded before the last deployment may follow another version of the event. Its properties
-  // cannot be checked against this one.
-  if ((properties.event_version ?? 1) !== definition.version) {
-    return "version_mismatch"
-  }
-  if (request.consent !== "granted") return "consent"
-
-  // An empty id is no account. `null` in the body says that a visitor made the event, possibly just
-  // before signing in: it stays a visitor's. Any other claim must be the account of the session.
-  const account = request.userId || null
-  if (claimed !== undefined && claimed !== null && claimed !== account) {
-    return "account_mismatch"
-  }
-  const userId = claimed === null ? null : account
-  if (userId === null && !definition.anonymous) return "no_account"
-  if (userId !== null && !isUserSampledIn(userId, accountShare)) {
-    return "sampled_out"
-  }
-
-  const { event_version: _, sample_rate, ...declared } = kept
-  const sampleRate = typeof sample_rate === "number" ? sample_rate : 1
-  // An event declared at 0 is switched off: the floor must not fall to 0 with it.
-  const lowest = MIN_RATE_SHARE * (definition.sampleRate || 1)
-  if (sampleRate < lowest) return "malformed"
-  return {
-    type: "track",
-    id: globalThis.crypto.randomUUID(),
-    stableId: false,
-    // The clock of the server: the one of a browser can be wrong, or lie.
-    timestamp: new Date(),
-    source: "web",
-    actor: { userId, anonymousId: null },
-    event,
-    version: definition.version,
-    properties: declared,
-    sampleRate:
-      sampleRate * (userId !== null && accountShare < 1 ? accountShare : 1),
-  }
-}
-
-/**
- * Takes one request of the web adapter and forwards its event.
- *
- * It trusts nothing from the browser: the event must be one the catalog lets the web emit, its
- * properties are cut down to the declared ones, and the account and its consent come from the
- * server. It never throws or rejects, so the endpoint can answer 204 whatever the outcome.
- */
-export const relayWebEvent = async (
-  request: RelayRequest,
-): Promise<RelayOutcome> => {
-  try {
-    if (request.adapter === null) return "no_adapter"
-    const message = messageFrom(request)
-    if (typeof message === "string") return message
-    await request.adapter.send(message)
-    return "forwarded"
-  } catch {
-    return "adapter_failed"
+    for (let attempt = 1; ; attempt += 1) {
+      let failure: unknown
+      try {
+        const response = await fetch(`${apiUrl}/track`, {
+          method: "POST",
+          headers: forwarded,
+          body: content,
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        })
+        await response.body?.cancel()
+        if (response.ok) return
+        failure = `OpenPanel answered ${response.status}.`
+        if (response.status < 500 && response.status !== 429) attempt = ATTEMPTS
+      } catch (error) {
+        failure = error
+      }
+      if (attempt >= ATTEMPTS) {
+        console.error("[analytics] An event was not relayed.", failure)
+        return
+      }
+      await wait(RETRY_AFTER_MS * attempt)
+    }
   }
 }
