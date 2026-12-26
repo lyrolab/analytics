@@ -49,7 +49,10 @@ beforeEach(() => {
     origin: "https://shop.example.com",
   })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 describe("the requests it sends", () => {
   it("posts to the page's own origin, with the headers of the account", async () => {
@@ -153,9 +156,14 @@ describe("failures", () => {
   })
 
   it("gives up on auth headers that never come, then sends the next event", async () => {
+    // Only the first event reaches its timeout, however slow the machine is.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const getAuthHeaders = vi
       .fn<() => Record<string, string> | Promise<Record<string, string>>>()
-      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockImplementationOnce(() => {
+        setImmediate(() => vi.advanceTimersByTime(20))
+        return new Promise(() => undefined)
+      })
       .mockReturnValueOnce({})
     const { client, errors } = setup({ getAuthHeaders, timeoutMs: 20 })
     client.track("checkout.started", {})

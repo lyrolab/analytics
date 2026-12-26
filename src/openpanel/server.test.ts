@@ -1,3 +1,4 @@
+import { once } from "node:events"
 import { createServer, type RequestListener, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { inspect } from "node:util"
@@ -248,7 +249,13 @@ describe("the requests it sends", () => {
 
 describe("against a real HTTP server", () => {
   let server: Server | undefined
+  // The timeout of the adapter ends when a test says so, however slow the machine is.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  })
   afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
     server?.closeAllConnections()
     server?.close()
   })
@@ -277,6 +284,16 @@ describe("against a real HTTP server", () => {
     return { requests, errors }
   }
 
+  /** Runs `act` once the adapter has the status and has started on the body. */
+  const onceAnswered = (act: () => void) => {
+    const send = fetch
+    vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
+      const response = await send(...request)
+      setImmediate(act)
+      return response
+    })
+  }
+
   it("reports the status of a refusal, and nothing of its body", async () => {
     const { errors } = await deliverTo((_request, response) => {
       response.writeHead(401).end(`bad secret ${SECRET}`)
@@ -294,14 +311,16 @@ describe("against a real HTTP server", () => {
   })
 
   it("gives up after the timeout and does not try again", async () => {
-    const { requests, errors } = await deliverTo(() => undefined, {
-      timeoutMs: 50,
-    })
+    const { requests, errors } = await deliverTo(
+      () => vi.advanceTimersByTime(50),
+      { timeoutMs: 50 },
+    )
     expect(requests).toBe(1)
     expect(errors).toMatchObject([{ reason: "timeout" }])
   })
 
   it("counts an accepted event as delivered when the body stalls", async () => {
+    onceAnswered(() => vi.advanceTimersByTime(50))
     const { errors } = await deliverTo(
       (_request, response) => {
         response.writeHead(200, { "content-length": "100" })
@@ -313,9 +332,10 @@ describe("against a real HTTP server", () => {
   })
 
   it("counts an accepted event as delivered when the body breaks", async () => {
+    onceAnswered(() => server?.closeAllConnections())
     const { errors } = await deliverTo((_request, response) => {
       response.writeHead(200, { "content-length": "100" })
-      response.write("{", () => response.destroy())
+      response.write("{")
     })
     expect(errors).toEqual([])
   })
@@ -323,14 +343,13 @@ describe("against a real HTTP server", () => {
   it("reads the body to its end, so the connection can be used again", async () => {
     // Far more than the sockets buffer: it is only written whole when the other side reads it.
     const body = Buffer.alloc(32 * 1024 * 1024)
-    let written = false
+    let written: Promise<unknown> | undefined
     const { errors } = await deliverTo((_request, response) => {
-      response.on("finish", () => {
-        written = true
-      })
+      written = once(response, "finish")
       response.end(body)
     })
-    expect(written).toBe(true)
+    // The server may learn it after the adapter is done. Left unread, it never does.
+    await written
     expect(errors).toEqual([])
   })
 })
