@@ -212,15 +212,37 @@ describe("the requests it sends", () => {
     // The client keeps what does not fit, and sends it as answers come in.
     await vi.waitFor(() => expect(answers).toHaveLength(MAX_IN_FLIGHT))
 
-    // A caller that does not wait is refused, so the memory stays bounded.
-    await adapter.send(track())
-    expect(errors).toMatchObject([{ reason: "overloaded" }])
-
     fetchMock.mockImplementation(async () => new Response("{}"))
     for (const answer of answers) answer()
     await client.shutdown()
     expect(fetchMock).toHaveBeenCalledTimes(total)
-    expect(errors).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  it("refuses relayed events past the limit, and still takes the server's own", async () => {
+    const answers: (() => void)[] = []
+    fetchMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answers.push(() => resolve(new Response("{}")))
+        }),
+    )
+    const { adapter, errors } = setup()
+    for (let index = 0; index < MAX_IN_FLIGHT + 3; index += 1) {
+      await adapter.send(track({ source: "web" }))
+    }
+    expect(errors.map((error) => error.reason)).toEqual([
+      "overloaded",
+      "overloaded",
+      "overloaded",
+    ])
+
+    await adapter.send(track())
+    await vi.waitFor(() => expect(answers).toHaveLength(MAX_IN_FLIGHT + 1))
+    expect(bodyOf(MAX_IN_FLIGHT).payload.name).toBe("order.created")
+    for (const answer of answers) answer()
+    await adapter.flush?.()
+    expect(errors).toHaveLength(3)
   })
 })
 

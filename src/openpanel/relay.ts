@@ -29,11 +29,18 @@ export type RelayOutcome =
   | "malformed"
   | "unknown_event"
   | "wrong_emitter"
+  | "version_mismatch"
   | "consent"
   | "account_mismatch"
   | "no_account"
   | "sampled_out"
   | "adapter_failed"
+
+/**
+ * The lowest sample rate taken from a browser. A count is scaled by the inverse of the rate, so a
+ * made-up one close to zero would drown every real event.
+ */
+const MIN_SAMPLE_RATE = 0.001
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -50,6 +57,11 @@ const messageFrom = (
   if (kept === null) return "unknown_event"
   const definition = catalog[event]
   if (definition.emitter === "server") return "wrong_emitter"
+  // A page loaded before the last deployment may follow another version of the event. Its properties
+  // cannot be checked against this one.
+  if ((properties.event_version ?? 1) !== definition.version) {
+    return "version_mismatch"
+  }
   if (request.consent !== "granted") return "consent"
 
   // An empty id is no account. `null` in the body says that a visitor made the event, possibly just
@@ -64,11 +76,9 @@ const messageFrom = (
     return "sampled_out"
   }
 
-  const {
-    event_version: version = 1,
-    sample_rate: sampleRate = 1,
-    ...declared
-  } = kept
+  const { event_version: _, sample_rate, ...declared } = kept
+  const sampleRate = typeof sample_rate === "number" ? sample_rate : 1
+  if (sampleRate < MIN_SAMPLE_RATE) return "malformed"
   return {
     type: "track",
     id: globalThis.crypto.randomUUID(),
@@ -78,11 +88,10 @@ const messageFrom = (
     source: "web",
     actor: { userId, anonymousId: null },
     event,
-    version: version as number,
+    version: definition.version,
     properties: declared,
     sampleRate:
-      (sampleRate as number) *
-      (userId !== null && accountShare < 1 ? accountShare : 1),
+      sampleRate * (userId !== null && accountShare < 1 ? accountShare : 1),
   }
 }
 

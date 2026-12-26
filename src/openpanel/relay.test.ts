@@ -64,12 +64,12 @@ describe("relayWebEvent", () => {
           email: "someone@example.com",
           __ip: "203.0.113.7",
           __identify: { profileId: "someone-else" },
-          event_version: 9,
+          event_version: 2,
           sample_rate: -1,
         },
       },
     })
-    expect(messages).toMatchObject([{ version: 1, sampleRate: 1 }])
+    expect(messages).toMatchObject([{ version: 2, sampleRate: 1 }])
     expect(messages[0].properties).toEqual({})
     expect(messages[0].timestamp.getFullYear()).toBeGreaterThan(2000)
   })
@@ -103,6 +103,23 @@ describe("relayWebEvent", () => {
     expect(refused).toEqual({ outcome: "wrong_emitter", messages: [] })
     const both = await relay({ body: { event: "cart.updated" } })
     expect(both.outcome).toBe("forwarded")
+  })
+
+  it.each([1, 3, "2", undefined])(
+    "drops an event of another version of the catalog (%s)",
+    async (event_version) => {
+      const { outcome, messages } = await relay({
+        body: { ...started, properties: { method: "card", event_version } },
+      })
+      expect(outcome).toBe("version_mismatch")
+      expect(messages).toEqual([])
+    },
+  )
+
+  it("drops a sample rate too low to be real", async () => {
+    const properties = { event_version: 2, sample_rate: 1e-300 }
+    const { outcome } = await relay({ body: { ...started, properties } })
+    expect(outcome).toBe("malformed")
   })
 
   it.each(["denied", "unknown", undefined, "GRANTED"])(

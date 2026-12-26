@@ -50,7 +50,7 @@ describe("sanitizeProperties", () => {
     source: p.enum(["card", "drawer"]),
     kinds: p.enumList(["photo", "video"]),
     count: p.integer({ max: 20 }),
-    transport: p.enum(["bluetooth", "other"]).optional(),
+    delivery: p.enum(["express", "other"]).optional(),
     link_type: p.enum(["profile"]).nullable(),
   }
 
@@ -59,7 +59,7 @@ describe("sanitizeProperties", () => {
       source: "card",
       kinds: ["photo"],
       count: 3,
-      transport: "other",
+      delivery: "other",
       link_type: null,
     }
     expect(sanitizeProperties(schema, input)).toEqual({
@@ -89,6 +89,11 @@ describe("sanitizeProperties", () => {
     expect(
       sanitizeProperties({ source: p.enum(["card"]) }, {}).violations,
     ).toEqual([{ property: "source", reason: "missing" }])
+  })
+
+  it("refuses a list longer than its closed set", () => {
+    const kinds = Array.from({ length: 1000 }, () => "photo")
+    expect(sanitizeProperties(schema, { kinds }).properties).toEqual({})
   })
 
   it("refuses a fractional or out-of-range integer", () => {

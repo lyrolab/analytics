@@ -172,6 +172,8 @@ const isValid = (spec: PropertySpec, value: unknown): boolean => {
     case "enum_list":
       return (
         Array.isArray(value) &&
+        // No longer than its closed set, or repeats would make it as long as a sender likes.
+        value.length <= (spec.values ?? []).length &&
         value.every(
           (item) =>
             typeof item === "string" && (spec.values ?? []).includes(item),

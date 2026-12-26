@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { build as viteBuild } from "vite"
 
 const run = promisify(execFile)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -137,18 +138,31 @@ async function checkBundle(directory) {
   console.log(`  bundle: ${bundle.length} bytes, no server code`)
 
   // A web build that imports the server entry point by mistake must fail.
-  await assert.rejects(
+  const mistake = join(directory, "mistake.js")
+  await writeFile(
+    mistake,
+    `import { relayWebEvent } from "@lyrolab/analytics/openpanel/server"
+    console.log(relayWebEvent)`,
+  )
+  const builds = [
     build({
-      stdin: {
-        contents: 'import "@lyrolab/analytics/openpanel/server"',
-        resolveDir: directory,
-      },
+      entryPoints: [mistake],
       bundle: true,
       platform: "browser",
       write: false,
       logLevel: "silent",
     }),
-  )
+    viteBuild({
+      root: directory,
+      configFile: false,
+      logLevel: "silent",
+      build: { write: false, rollupOptions: { input: mistake } },
+    }),
+  ]
+  for (const mistaken of builds) {
+    await assert.rejects(mistaken, /relayWebEvent/)
+  }
+  console.log("  esbuild and Vite refuse the server entry point")
 }
 
 const checkConsumer = async (workspace, tarball, consumer, index) => {

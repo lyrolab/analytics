@@ -2,7 +2,10 @@ import type { TrackMessage } from "../messages.js"
 import type { PropertyValue } from "../schema.js"
 import { DeliveryError, type DeliveryFailure } from "./delivery-error.js"
 
-/** Requests that may wait for an answer at once, so a slow instance cannot fill the memory. */
+/**
+ * Requests that may wait for an answer at once, so a slow instance cannot fill the memory. Events
+ * of the server and events the relay forwards each have this many.
+ */
 export const MAX_IN_FLIGHT = 100
 
 export interface DeliveryRequest {

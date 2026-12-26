@@ -1,5 +1,6 @@
 import { defineAdapter, type AnalyticsAdapter } from "../adapter.js"
 import type {
+  AnalyticsSource,
   GroupMessage,
   IdentifyMessage,
   TrackMessage,
@@ -81,7 +82,15 @@ const assignGroupBody = ({ actor, groupId }: GroupMessage) => ({
 export const createOpenPanelServerAdapter = (
   options: OpenPanelServerOptions,
 ): AnalyticsAdapter => {
-  const inFlight = new Set<Promise<void>>()
+  /*
+   * Counted apart, so that traffic on the public relay route never takes the place of what the
+   * server has to say. The relay does not wait, so its events are refused past the limit. A client
+   * does: it is told to hold its next messages, and none is lost here.
+   */
+  const inFlight = {
+    server: new Set<Promise<void>>(),
+    web: new Set<Promise<void>>(),
+  }
 
   const report = (error: DeliveryError) => {
     try {
@@ -91,8 +100,12 @@ export const createOpenPanelServerAdapter = (
     }
   }
 
-  const post = (body: () => object): void | Promise<void> => {
-    if (inFlight.size >= MAX_IN_FLIGHT) {
+  const post = (
+    source: AnalyticsSource,
+    body: () => object,
+  ): void | Promise<void> => {
+    const waiting = inFlight[source]
+    if (source === "web" && waiting.size >= MAX_IN_FLIGHT) {
       return report(new DeliveryError("overloaded"))
     }
     const request: Promise<void> = deliver(() => {
@@ -108,29 +121,30 @@ export const createOpenPanelServerAdapter = (
     }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
       .catch(report)
       .finally(() => {
-        inFlight.delete(request)
+        waiting.delete(request)
       })
-    inFlight.add(request)
-    // Full: the client keeps its next messages until a request ends.
-    if (inFlight.size >= MAX_IN_FLIGHT) return Promise.race(inFlight)
+    waiting.add(request)
+    if (source === "server" && waiting.size >= MAX_IN_FLIGHT) {
+      return Promise.race(waiting)
+    }
   }
 
   const flush = async () => {
-    await Promise.all(inFlight)
+    await Promise.all([...inFlight.server, ...inFlight.web])
   }
 
   return defineAdapter({
     name: "openpanel-server",
-    track: (message) => post(() => trackBody(message)),
+    track: (message) => post(message.source, () => trackBody(message)),
     // An event already names its account, so an identify that carries no trait adds nothing.
     identify: (message) => {
       if (message.actor.userId === null) return
       if (Object.keys(message.traits).length === 0) return
-      return post(() => identifyBody(message))
+      return post(message.source, () => identifyBody(message))
     },
     group: (message) => {
       if (message.actor.userId === null) return
-      return post(() => assignGroupBody(message))
+      return post(message.source, () => assignGroupBody(message))
     },
     flush,
     shutdown: flush,
