@@ -20,3 +20,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:package
+
+  react-18:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save react@18.3 react-dom@18.3 @types/react@18 @types/react-dom@18
+      - run: npm run typecheck
+      - run: npm test

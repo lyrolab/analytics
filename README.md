@@ -1,335 +1,361 @@
 # @lyrolab/analytics
 
-Typed product analytics for a web app and its server, delivered to [OpenPanel](https://openpanel.dev).
+Product analytics for React, React Native and NestJS, delivered to [OpenPanel](https://openpanel.dev).
 
-- **One typed catalog per project.** An event that is not in it cannot be sent, and neither can free
-  text, an id or an undeclared property.
-- **Consent first.** Nothing leaves until consent is `granted`.
-- **No OpenPanel credential in the browser.** The web app posts to your own server, which checks
-  each event and forwards it.
-- **Never breaks the caller.** `track` returns nothing and does not throw in production.
-
-No runtime dependency. ES modules and CommonJS. Node 20 or later on the server.
-
-| Entry point                           | Holds                                                                 |
-| ------------------------------------- | --------------------------------------------------------------------- |
-| `@lyrolab/analytics`                  | Catalog, client, and the console, sampling and other neutral adapters |
-| `@lyrolab/analytics/openpanel/web`    | `createOpenPanelWebAdapter`                                           |
-| `@lyrolab/analytics/openpanel/server` | `createOpenPanelServerAdapter`, `relayWebEvent`                       |
-| `@lyrolab/analytics/testing`          | `createTestAnalytics`, memory adapter, adapter conformance cases      |
-
-A browser bundle never contains the server entry point: a named import from it fails the build.
-
-## Install
-
-```bash
-npm i @lyrolab/analytics
-```
-
-## 1. Define the catalog
-
-The catalog belongs to your project. Put it where the web app and the server can both import it.
-
-```ts
-// analytics/catalog.ts
-import { defineCatalog, event, p } from "@lyrolab/analytics"
-
-export const catalog = defineCatalog({
-  "order.created": event({
-    emitter: "server",
-    properties: { is_first: p.boolean(), items: p.integer({ max: 500 }) },
-  }),
-  "checkout.started": event({
-    emitter: "web",
-    properties: { method: p.enum(["card", "transfer"]).optional() },
-  }),
-  // `anonymous`: may also be sent for a visitor who has no account.
-  "signup.clicked": event({ emitter: "web", anonymous: true }),
-})
-```
-
-Names are `<feature>.<action>`. `emitter` says which side sends the event: `server` for an outcome
-(an order exists), `web` for what only the browser knows, `both` when it has to be. Raise `version`
-when a property is removed, renamed or changes meaning.
-
-`defineCatalog` throws on a property that could hold personal data or name one precise thing
-(`user_id`, `product_slug`), so a mistake fails as the module loads.
-
-## 2. Set up the server
-
-```ts
-// analytics/server.ts
-import { createAnalyticsClient, createConsoleAdapter } from "@lyrolab/analytics"
-import { createOpenPanelServerAdapter } from "@lyrolab/analytics/openpanel/server"
-import { catalog } from "./catalog.js"
-
-const { NODE_ENV, OPENPANEL_API_URL, OPENPANEL_CLIENT_ID } = process.env
-const { OPENPANEL_CLIENT_SECRET } = process.env
-
-const createAdapter = () => {
-  if (OPENPANEL_API_URL && OPENPANEL_CLIENT_ID && OPENPANEL_CLIENT_SECRET) {
-    return createOpenPanelServerAdapter({
-      apiUrl: OPENPANEL_API_URL, // https://openpanel.example.com/api
-      clientId: OPENPANEL_CLIENT_ID,
-      clientSecret: OPENPANEL_CLIENT_SECRET,
-      // Optional: for an instance behind an access proxy.
-      // headers: { "x-proxy-token": process.env.PROXY_TOKEN ?? "" },
-      onError: (error) => console.warn(error.message),
-    })
-  }
-  // `null` turns analytics off. The console prints account ids: keep it out of production logs.
-  return NODE_ENV === "production" ? null : createConsoleAdapter()
-}
-
-export const adapter = createAdapter()
-
-export const analytics = createAnalyticsClient({
-  catalog,
-  source: "server",
-  adapter,
-})
-```
-
-Use a `write` client of OpenPanel. A server works for many accounts, so each call names its account
-and that account's consent:
-
-```ts
-analytics.track(
-  "order.created",
-  { is_first: true, items: 3 },
-  { userId: account.id, consent: { analytics: account.analyticsConsent } },
-)
-```
-
-Always pass `userId` here. `identify` sets one account for the whole client, which suits a browser
-and not a server that works for many.
-
-Send what waits before the process ends:
-
-```ts
-process.on("SIGTERM", async () => {
-  await analytics.shutdown()
-  process.exit(0)
-})
-```
-
-### Failures
-
-A message is sent **once**. OpenPanel does not recognise a duplicate, so an event that timed out may
-or may not have been recorded, and a second try could count it twice. If you call `track` in a job
-that may run again, guard it there: `CallOptions.id` does not make OpenPanel drop the second one.
-
-`onError` gets a `DeliveryError` with a `reason` (`timeout`, `network`, `rejected`,
-`invalid_request`, `overloaded`) and, for `rejected`, the HTTP `status`. It never holds the original
-error, a URL or a header, so it can be logged. Redirects are refused and reported as `network`.
-
-At most 100 events of the server wait for an answer at once. Past that the client keeps up to 500
-more and drops the oldest (`onDrop` tells you). Relayed events have a limit of 100 of their own, and
-new ones are dropped past it (`overloaded`), so web traffic never takes the place of server events.
-
-### What reaches OpenPanel
-
-| Message    | Request                                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------- |
-| `track`    | `track`, with the account as `profileId`. A visitor has none.                                   |
-| `group`    | `assign_group`. It links the account to the group, but OpenPanel does not add it to the events. |
-| `identify` | `identify`, only with traits, which the `traits` option of the client must declare.             |
-| `page`     | Nothing: a screen view in OpenPanel is a URL, and this library sends none.                      |
-
-The web adapter sends `track` only.
-
-- **Group funnels by profile.** All events come from your server, and OpenPanel opens no session for
-  those. Its funnels group by session unless told otherwise, which would mix people up here, and its
-  session and visit metrics stay empty or wrong. Reports on events and profiles are right.
-- **Visitors cannot be told apart** when their events go through the relay: it is given no id for
-  them. On the server, an `anonymousId` you pass is sent as the device id (`__deviceId`, 64
-  characters at most). OpenPanel 2.3 keeps it as a plain property only.
-- The time of the event is sent as `__timestamp`.
-- `__geo: false` stops OpenPanel from giving the event the location of your server. It needs
-  OpenPanel 3.37. An older version ignores it, stores it as a property and records that location.
-- `event_version` (above 1) and `sample_rate` (below 1) are sent as properties.
-- OpenPanel stores a list as one property per item (`kinds.0`, `kinds.1`) and leaves out `null`. It
-  also reads a property called `path` as a page path, so pick another name.
-
-## 3. Add the relay route
-
-The web app posts each event to one route of your server. `relayWebEvent` checks it and forwards it.
-It never throws, so the route can always answer 204.
-
-It drops an event that is not in the catalog, that only the server may emit or that follows another
-`version` of the catalog (a page left open during a deployment), any property the catalog does not
-declare, everything without consent, and an event made for another account than the one of the
-session. The account and its consent come from **your** session, never from the body.
-
-With Express:
-
-```ts
-import express from "express"
-import { relayWebEvent } from "@lyrolab/analytics/openpanel/server"
-import { adapter } from "./analytics/server.js"
-import { catalog } from "./analytics/catalog.js"
-
-app.post(
-  "/api/analytics",
-  express.json({ limit: "10kb" }),
-  async (req, res) => {
-    const account = await findAccount(req) // your session; null for a visitor
-    await relayWebEvent({
-      catalog,
-      adapter,
-      body: req.body,
-      userId: account?.id ?? null,
-      consent: account ? account.analyticsConsent : visitorConsent(req),
-    })
-    res.sendStatus(204)
-  },
-)
-```
-
-With NestJS:
-
-```ts
-import { Body, Controller, HttpCode, Post, Req } from "@nestjs/common"
-import type { Request } from "express"
-import { relayWebEvent } from "@lyrolab/analytics/openpanel/server"
-import { adapter } from "./analytics/server"
-import { catalog } from "./analytics/catalog"
-
-@Controller("api/analytics")
-export class AnalyticsController {
-  @Post()
-  @HttpCode(204)
-  @OptionalAuth() // your guard: lets visitors in
-  async relay(
-    @Body() body: unknown,
-    @CurrentAccount() account: Account | null,
-    @Req() request: Request,
-  ): Promise<void> {
-    await relayWebEvent({
-      catalog,
-      adapter,
-      body,
-      userId: account?.id ?? null,
-      consent: account ? account.analyticsConsent : visitorConsent(request),
-    })
-  }
-}
-```
-
-Type the body as `unknown`, so a global validation pipe leaves it alone. Rate-limit the route like
-any other public one, and keep the body limit small.
-
-`relayWebEvent` resolves to its outcome (`forwarded`, `consent`, `account_mismatch`...), which you
-can count. `forwarded` means handed to the adapter: a failed delivery goes to the adapter's
-`onError`.
-
-To send only a share of the accounts, pass `accountShare: 0.2`. An account is kept or dropped whole,
-and `sample_rate` tells OpenPanel, so counts can be scaled back. Wrap the server's own adapter in
-`adapter && createUserSamplingAdapter(adapter, 0.2)` to keep the same accounts there, and give the relay the
-unwrapped one. The relay refuses a `sample_rate` from a browser that is below a
-thousandth of the rate the catalog declares.
-
-## 4. Set up the web app
-
-```ts
-// analytics/web.ts
-import { createAnalyticsClient } from "@lyrolab/analytics"
-import { createOpenPanelWebAdapter } from "@lyrolab/analytics/openpanel/web"
-import { catalog } from "./catalog"
-
-export const analytics = createAnalyticsClient({
-  catalog,
-  source: "web",
-  adapter: createOpenPanelWebAdapter({
-    endpoint: "/api/analytics", // the default
-    // Leave it out when the session is a cookie.
-    getAuthHeaders: async () => ({
-      authorization: `Bearer ${await getAccessToken()}`,
-    }),
-  }),
-})
-```
-
-With React, tell it who is signed in and what they agreed to, then call `track`:
+Declare an event next to the feature, then report it:
 
 ```tsx
-export function AnalyticsSession() {
-  const { account } = useSession()
-  const userId = account?.id ?? null
-  const visitorConsent = useConsentBanner() // "granted", "denied" or "unknown"
-  const consent = account ? account.analyticsConsent : visitorConsent
+import { defineEvent } from "@lyrolab/analytics"
+import { trackClick } from "@lyrolab/analytics/react"
 
-  useEffect(() => {
-    if (userId === null) analytics.reset()
-    else analytics.identify(userId)
-    analytics.setConsent({ analytics: consent })
-  }, [userId, consent])
+const addedToCart = defineEvent<{ product_id: string }>("added_to_cart")
 
-  return null
-}
-
-export function CheckoutButton() {
+export function AddToCartButton({ product }: { product: Product }) {
+  const { add } = useCart()
   return (
-    <button onClick={() => analytics.track("checkout.started", {})}>
-      Check out
+    <button
+      {...trackClick(addedToCart({ product_id: product.id }))}
+      onClick={() => add(product)}
+    >
+      Add to cart
     </button>
   )
 }
 ```
 
-`userId` must be the id the server's session has: the relay drops an event when the two differ.
+A new page needs no code: the router reports it.
 
-The adapter sends the event, its properties and the account id. It sends no page URL or
-referrer, and reads no cookie or storage. Auth headers and cookies are only sent to the page's own origin, never to another one and
-never through a redirect, so the relay route has to be on the origin of the web app.
+A feature never deals with OpenPanel, the current user, consent or `useEffect`. The app settles those once, in its root.
 
-To write `track.checkout.started()` instead of event names, build the functions from the catalog
-with `buildTrackAccessors`.
+## Set up an app
+
+```sh
+npm install @lyrolab/analytics
+```
+
+Before:
+
+```tsx
+// src/routes/__root.tsx
+export const Route = createRootRoute({ component: Outlet })
+```
+
+After:
+
+```tsx
+// src/routes/__root.tsx
+import { openPanel } from "@lyrolab/analytics/openpanel"
+import { AnalyticsProvider, Identify } from "@lyrolab/analytics/react"
+import { PageViews } from "@lyrolab/analytics/tanstack-router"
+
+export const Route = createRootRoute({ component: Root })
+
+const provider = openPanel({
+  clientId: import.meta.env.VITE_OPENPANEL_CLIENT_ID,
+})
+
+function Root() {
+  const { user, isLoading } = useAuth()
+  return (
+    <AnalyticsProvider provider={provider} consent="not-required">
+      <Identify pending={isLoading} user={user && { id: user.id }} />
+      <PageViews />
+      <Outlet />
+    </AnalyticsProvider>
+  )
+}
+```
+
+In the OpenPanel project, allow the domain of the app. The client id is public. The client secret is not: keep it on servers. If nothing arrives, look for a refused request: OpenPanel answers 401 to an unknown client or domain, and its SDK does not log it.
+
+In development, `provider={null}` sends nothing and `provider={{ send: console.log }}` shows everything in the console. Without an `AnalyticsProvider` nothing is reported, so components can be tested on their own.
+
+## Report from a feature
+
+### Something the person clicked
+
+```tsx
+<a {...trackClick(demoRequested())} href="/demo">
+```
+
+`trackClick` returns attributes for any element that reaches the page. It leaves `onClick` alone and counts the keyboard, and links that leave the app. Between nested elements the innermost one counts, and a disabled one never does. The properties are written in the page, where anyone who opens the developer tools can read them.
+
+### Something that worked
+
+A click only says that someone tried. For what came out of it, report the outcome:
+
+```tsx
+const track = useTrack()
+
+const placeOrder = useMutation({
+  mutationFn: createOrder,
+  onSuccess: (order) => track(orderPlaced({ order_id: order.id })),
+})
+```
+
+`track` never throws, never waits and never changes between renders. A sign-in or a sign-up is best reported from the server, with its `userId`: in the browser, an event reported in the same breath still belongs to the visitor who was signed out.
+
+### Something the person saw
+
+When it appears:
+
+```tsx
+useTrackView(productViewed({ product_id: product.id }))
+```
+
+When it is scrolled into view, on the web:
+
+```tsx
+const reviews = useTrackVisible(reviewsSeen())
+
+return <section ref={reviews}>…</section>
+```
+
+Both report once, however many times the component renders. `null` waits, for a dialog that is closed or data that is not there yet:
+
+```tsx
+useTrackView(open ? sizeGuideOpened() : null)
+```
+
+Each opening counts, and so does each product when the router goes from one product page to the next. For a panel that shows one item after another on the same page, give it a `key`:
+
+```tsx
+<OrderPanel key={order.id} order={order} />
+```
+
+### Pages
+
+`<PageViews />` reports each page once per visit, with its address, its title, the referrer and its route, such as `/products/$productId`, to count all products together. An address without a route is reported under `*`. A change of search parameters or hash is not a new page. Parameters that carry sign-in codes and tokens are removed from the address, as recent versions of OpenPanel do themselves.
+
+With another router, one small component does the same. For React Router 5:
+
+```tsx
+import { usePageView } from "@lyrolab/analytics/react"
+import { matchPath, useLocation } from "react-router-dom"
+
+const paths = ["/", "/products/:id", "/orders"]
+
+export function PageViews() {
+  const { pathname } = useLocation()
+  const route = paths.find((path) => matchPath(pathname, { path, exact: true }))
+  usePageView({ route: route ?? "*" })
+  return null
+}
+```
+
+It goes once inside the router, and `usePageView` nowhere else.
+
+## Events
+
+```ts
+export const checkoutStarted = defineEvent("checkout_started")
+
+export const orderPlaced = defineEvent<{ order_id: string; coupon?: string }>(
+  "order_placed",
+)
+```
+
+There is no central list to update. Properties are anything JSON can hold. OpenPanel keeps a few names for itself: the events `session_start`, `session_end`, `screen_view` and `revenue`, and the properties `path`, `referrer` and those starting with `__`.
+
+## People and groups
+
+`<Identify />` goes wherever the app knows who is there, and holds for as long as it is mounted:
+
+```tsx
+<Identify
+  pending={isLoading}
+  user={{
+    id: user.id,
+    email: user.email,
+    properties: { plan: user.plan },
+  }}
+  groups={[
+    { id: organization.id, type: "organization", name: organization.name },
+  ]}
+/>
+```
+
+- Only `id` is required, for a user and for a group. The rest is stored on their profile, so leave out what you do not want stored.
+- `user={null}` is an anonymous visitor, and so is an app without `<Identify />`. OpenPanel still has their sessions and funnels. It takes them for a new visitor the next day, unless `openPanel()` gets a `deviceId`: a function returning a random id that you store on the device.
+- `pending` keeps events in memory until the user is known, so the first page is not reported as anonymous. Use a loading flag, which ends even when the request fails.
+- Several can be mounted: one in the root for the user, one in a signed-in layout for the organisation. If only a layout knows the user, put it at the top of that layout, above any `Suspense`.
 
 ## Consent
 
-Consent is `granted`, `denied` or `unknown`, and `unknown` blocks like `denied`. The client starts
-at `unknown`. A withdrawal applies at once: events that have not left yet are dropped.
+`consent` has no default. It takes one of:
 
-The relay checks consent again with what the server knows, so a page left open cannot send events
-for an account that has since refused. For visitors, pass what your consent banner stored.
+| Value            | Events                                            |
+| ---------------- | ------------------------------------------------- |
+| `"not-required"` | are sent                                          |
+| `"granted"`      | are sent                                          |
+| `"pending"`      | wait in memory, and are lost if the person leaves |
+| `"denied"`       | are discarded, those waiting too                  |
 
-## Testing
+```tsx
+<AnalyticsProvider provider={provider} consent={useCookieChoice()}>
+```
 
-`createTestAnalytics` is the real client over an in-memory adapter. A call that does not match the
-catalog throws.
+OpenPanel opens no session for events that waited more than 15 minutes.
+
+## Your own rules
+
+`beforeSend` sees every message before it leaves. Change it, or return `null` to drop it:
+
+```tsx
+const beforeSend: BeforeSend = (message) => {
+  // The preview that editors see is not a visit.
+  if (message.page?.route === "/preview/$pageId") return null
+  return message
+}
+
+<AnalyticsProvider provider={provider} consent="granted" beforeSend={beforeSend}>
+```
+
+## React Native
+
+The same components and hooks, with the screens of Expo Router:
+
+```tsx
+// src/app/_layout.tsx
+import { PageViews } from "@lyrolab/analytics/expo-router"
+import { openPanel } from "@lyrolab/analytics/openpanel"
+import { AnalyticsProvider } from "@lyrolab/analytics/react"
+import Constants from "expo-constants"
+import { Stack } from "expo-router"
+
+const provider = openPanel({
+  clientId: process.env.EXPO_PUBLIC_OPENPANEL_CLIENT_ID!,
+  userAgent: () => Constants.getWebViewUserAgentAsync(),
+  deviceId: () => settings.getString("device_id"),
+})
+
+export default function RootLayout() {
+  return (
+    <AnalyticsProvider provider={provider} consent="not-required">
+      <PageViews />
+      <Stack />
+    </AnalyticsProvider>
+  )
+}
+```
+
+- `userAgent` is required: without it OpenPanel takes the phone for a server and opens no session.
+- `deviceId` returns a random id that you store on the device. Without it, a phone that leaves the Wi-Fi is a new visitor.
+- A native app has no domain to allow. Give it an OpenPanel client of its own, with the setting that ignores CORS and the secret.
+- `trackClick` and `useTrackVisible` are for the web. Use `useTrack` and `useTrackView` here.
+- A screen that only redirects can count as a page. Drop its route in `beforeSend`.
+- Events reported offline are lost after a few attempts.
+
+## NestJS
 
 ```ts
-import { createTestAnalytics } from "@lyrolab/analytics/testing"
+// app.module.ts
+import { AnalyticsModule } from "@lyrolab/analytics/nestjs"
 
-const analytics = createTestAnalytics({ catalog, source: "server" })
-await createOrder({ analytics: analytics.client, account })
-expect(analytics.events()).toEqual([
-  {
-    event: "order.created",
-    properties: { is_first: true, items: 3 },
-    userId: account.id,
-  },
-])
+@Module({
+  imports: [
+    AnalyticsModule.forRoot({
+      provider: openPanel({
+        clientId: process.env.OPENPANEL_CLIENT_ID!,
+        clientSecret: process.env.OPENPANEL_CLIENT_SECRET!,
+      }),
+      context: (request: AuthenticatedRequest) => ({
+        userId: request.user?.id,
+      }),
+    }),
+  ],
+})
+export class AppModule {}
 ```
 
-In development, pass `onViolation: throwOnViolation` to `createAnalyticsClient` to see such a call
-where it is made. In production, leave it out: the offending part is dropped and the app goes on.
+```ts
+@Injectable()
+export class OrdersService {
+  constructor(private readonly analytics: AnalyticsService) {}
 
-## Local development
-
-`createConsoleAdapter()` prints each message and sends nothing. The server setup above uses it outside
-production when OpenPanel is not configured, so web events show up in the server's console through the relay too.
-You can also give it to the web client, or pass `adapter: null` to turn analytics off.
-
-## Contributing
-
-```bash
-npm ci
-npm test              # unit tests, adapter conformance and the end-to-end test
-npm run lint && npm run format:check && npm run typecheck
-npm run test:package  # packs the library and uses it from ESM, CommonJS and web projects
+  async ship(order: Order) {
+    // …
+    this.analytics.track(orderShipped({ order_id: order.id }))
+  }
+}
 ```
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org). Merging to `main`
-releases a version.
+During an HTTP request the event is about the user of the request. In a queue job, a webhook or a websocket message, say who it is about:
+
+```ts
+this.analytics.track(orderPaid({ order_id: order.id }), {
+  userId: order.customerId,
+  groupIds: [order.organizationId],
+  revenue: order.totalInCents,
+})
+```
+
+`userId: null` says that it is about nobody. The event joins the session of that user if they were active in the last 30 minutes. Without a user it belongs to no visitor, so report what guests do from the browser. `timestamp` says when it happened, if not now. `forRootAsync` takes `imports`, `inject` and `useFactory`. Call `app.enableShutdownHooks()` so that the last events leave when the app stops, which they may delay by five seconds at most.
+
+## Scripts and other servers
+
+```ts
+import { createAnalytics } from "@lyrolab/analytics"
+
+const analytics = createAnalytics({ provider })
+
+analytics.track(trialExpired(), { userId: account.ownerId })
+await analytics.flush()
+```
+
+`analytics.identify({ user, groups })` stores profiles from a server.
+
+## Revenue
+
+`revenue` is a positive integer in the smallest unit of the currency, 4990 for 49.90. OpenPanel adds amounts up as they are, so keep to one currency. It is reported from a server because OpenPanel refuses it without the client secret.
+
+## Send through your own server
+
+For an OpenPanel that browsers cannot reach, or to keep requests on your domain, set `apiUrl` to a route of your own and relay it:
+
+```ts
+import { openPanelRelay } from "@lyrolab/analytics/openpanel"
+import type { Request } from "express"
+
+@Controller("insights")
+export class InsightsController {
+  private readonly relay = openPanelRelay({
+    apiUrl: process.env.OPENPANEL_API_URL!,
+  })
+
+  @Post("track")
+  @HttpCode(202)
+  track(@Req() request: Request) {
+    return this.relay(request)
+  }
+}
+```
+
+```ts
+openPanel({ clientId, apiUrl: "https://api.shop.example/insights" })
+```
+
+The route is yours, with its rate limit and access rules. It must accept signed-out visitors and, on another domain than the app, allow that domain with CORS. Behind a proxy, set Express's `trust proxy` so that `request.ip` is the visitor's.
+
+## Test
+
+```tsx
+import { createTestProvider } from "@lyrolab/analytics"
+
+const analytics = createTestProvider()
+
+render(
+  <AnalyticsProvider provider={analytics} consent="granted">
+    <AddToCartButton product={product} />
+  </AnalyticsProvider>,
+)
+await userEvent.click(screen.getByRole("button"))
+
+expect(analytics.events).toEqual([addedToCart({ product_id: "p1" })])
+```
+
+Several events reported at once arrive one after the other: wait for the last one with `waitFor`. `createTestProvider()` works in `AnalyticsModule.forRoot` too.
+
+## Requirements
+
+React 18.3 or 19, and whichever of these the app uses: TanStack Router 1.132, Expo Router 58, NestJS 11 on Express. OpenPanel 2.3 or later, hosted or [self-hosted](https://openpanel.dev/docs/self-hosting/self-hosting).

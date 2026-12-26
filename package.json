@@ -1,7 +1,7 @@
 {
   "name": "@lyrolab/analytics",
   "version": "0.0.0-semantically-released",
-  "description": "Typed product analytics for web apps and Node servers, delivered to OpenPanel.",
+  "description": "Product analytics for React, React Native and NestJS, delivered to OpenPanel.",
   "type": "module",
   "private": false,
   "license": "UNLICENSED",
@@ -33,48 +33,73 @@
         "default": "./dist/cjs/index.js"
       }
     },
-    "./openpanel/web": {
+    "./react": {
       "import": {
-        "types": "./dist/esm/openpanel/web.d.ts",
-        "default": "./dist/esm/openpanel/web.js"
+        "types": "./dist/esm/react/index.d.ts",
+        "default": "./dist/esm/react/index.js"
       },
       "require": {
-        "types": "./dist/cjs/openpanel/web.d.ts",
-        "default": "./dist/cjs/openpanel/web.js"
+        "types": "./dist/cjs/react/index.d.ts",
+        "default": "./dist/cjs/react/index.js"
       }
     },
-    "./openpanel/server": {
-      "browser": "./dist/esm/openpanel/server-only.js",
+    "./tanstack-router": {
       "import": {
-        "types": "./dist/esm/openpanel/server.d.ts",
-        "default": "./dist/esm/openpanel/server.js"
+        "types": "./dist/esm/tanstack-router/index.d.ts",
+        "default": "./dist/esm/tanstack-router/index.js"
       },
       "require": {
-        "types": "./dist/cjs/openpanel/server.d.ts",
-        "default": "./dist/cjs/openpanel/server.js"
+        "types": "./dist/cjs/tanstack-router/index.d.ts",
+        "default": "./dist/cjs/tanstack-router/index.js"
       }
     },
-    "./testing": {
+    "./expo-router": {
       "import": {
-        "types": "./dist/esm/testing/index.d.ts",
-        "default": "./dist/esm/testing/index.js"
+        "types": "./dist/esm/expo-router/index.d.ts",
+        "default": "./dist/esm/expo-router/index.js"
       },
       "require": {
-        "types": "./dist/cjs/testing/index.d.ts",
-        "default": "./dist/cjs/testing/index.js"
+        "types": "./dist/cjs/expo-router/index.d.ts",
+        "default": "./dist/cjs/expo-router/index.js"
+      }
+    },
+    "./nestjs": {
+      "import": {
+        "types": "./dist/esm/nestjs/index.d.ts",
+        "default": "./dist/esm/nestjs/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/nestjs/index.d.ts",
+        "default": "./dist/cjs/nestjs/index.js"
+      }
+    },
+    "./openpanel": {
+      "import": {
+        "types": "./dist/esm/openpanel/index.d.ts",
+        "default": "./dist/esm/openpanel/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/openpanel/index.d.ts",
+        "default": "./dist/cjs/openpanel/index.js"
       }
     }
   },
   "typesVersions": {
     "*": {
-      "openpanel/web": [
-        "./dist/cjs/openpanel/web.d.ts"
+      "react": [
+        "./dist/cjs/react/index.d.ts"
       ],
-      "openpanel/server": [
-        "./dist/cjs/openpanel/server.d.ts"
+      "tanstack-router": [
+        "./dist/cjs/tanstack-router/index.d.ts"
       ],
-      "testing": [
-        "./dist/cjs/testing/index.d.ts"
+      "expo-router": [
+        "./dist/cjs/expo-router/index.d.ts"
+      ],
+      "nestjs": [
+        "./dist/cjs/nestjs/index.d.ts"
+      ],
+      "openpanel": [
+        "./dist/cjs/openpanel/index.d.ts"
       ]
     }
   },
@@ -98,19 +123,61 @@
   "lint-staged": {
     "*.{js,mjs,ts,tsx,json,md}": "oxfmt --no-error-on-unmatched-pattern"
   },
+  "peerDependencies": {
+    "@nestjs/common": ">=11",
+    "@tanstack/react-router": "^1.132.0",
+    "expo-router": ">=58",
+    "react": ">=18.3"
+  },
+  "peerDependenciesMeta": {
+    "@nestjs/common": {
+      "optional": true
+    },
+    "@tanstack/react-router": {
+      "optional": true
+    },
+    "expo-router": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^19.8.1",
     "@lyrolab/frontend-shared": "^1.9.0",
+    "@nestjs/common": "^11.2.15",
+    "@nestjs/core": "^11.2.15",
+    "@nestjs/platform-express": "^11.2.15",
+    "@tanstack/react-router": "^1.172.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/express": "^5.0.6",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/react-router-dom": "^5.3.3",
     "esbuild": "^0.28.2",
+    "express": "^5.3.0",
     "husky": "^9.1.7",
+    "jsdom": "^31.3.0",
     "lint-staged": "^15.5.2",
     "oxfmt": "^0.75.0",
     "oxlint": "^1.99.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^5.3.4",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
     "semantic-release": "^24.2.9",
     "typescript": "~6.0.3",
     "vite": "^8.4.6",
     "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@openpanel/sdk": "^1.4.0"
   }
 }
