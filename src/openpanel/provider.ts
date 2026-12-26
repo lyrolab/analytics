@@ -1,5 +1,6 @@
 import { OpenPanel, type TrackHandlerPayload } from "@openpanel/sdk"
 import type { Message, Page, Provider, User } from "../messages.js"
+import { usableHeaders } from "./headers.js"
 import { withoutSecrets } from "./page-address.js"
 
 export interface OpenPanelOptions {
@@ -8,6 +9,8 @@ export interface OpenPanelOptions {
   clientSecret?: string
   /** The address of a self-hosted API or of a relay. Defaults to OpenPanel's cloud. */
   apiUrl?: string
+  /** Servers only: what a browser is given is public. Added to every request, for a proxy in front of OpenPanel. */
+  headers?: Record<string, string>
   /** A random id the app stores on the device, to recognise a visitor from one day to the next. */
   deviceId?: () => string | undefined
   /** Required in a native app: without it OpenPanel takes the phone for a server and opens no session. */
@@ -109,21 +112,35 @@ const toPayloads = (
   return payloads
 }
 
+const addHeaders = ({ api }: OpenPanel, headers: Headers) => {
+  // The client tells names apart by their case, and this is the only one it capitalises.
+  headers.forEach((value, name) =>
+    api.addHeader(name === "content-type" ? "Content-Type" : name, value),
+  )
+  // A login page must not receive the headers.
+  const send = api.fetch.bind(api)
+  api.fetch = (path, data, options) =>
+    send(path, data, { ...options, redirect: "manual" })
+}
+
 /** Sends to OpenPanel. Works in a browser, in React Native and on a server. */
 export function openPanel({
   deviceId,
   userAgent,
+  headers,
   ...options
 }: OpenPanelOptions): Provider {
+  const added = headers && usableHeaders(headers)
   let client: OpenPanel | undefined
 
   const start = () => {
     const started = new OpenPanel(options)
     if (userAgent)
       started.api.addHeader(
-        "User-Agent",
+        "user-agent",
         userAgent().catch(() => null),
       )
+    if (added) addHeaders(started, added)
     return started
   }
 

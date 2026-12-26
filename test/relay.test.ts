@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { inspect } from "node:util"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { openPanelRelay } from "../src/openpanel/index.js"
 
@@ -22,15 +23,16 @@ beforeEach(async () => {
     let body = ""
     for await (const chunk of request) body += chunk
     received.push({ url: request.url, headers: request.headers, body })
-    response.writeHead(answers.shift() ?? 200).end("{}")
+    response.writeHead(answers.shift() ?? 200, { location: "/login" }).end("{}")
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
 })
 afterEach(() => server.close())
 
-const relay = () =>
+const relay = (headers?: Record<string, string>) =>
   openPanelRelay({
     apiUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`,
+    headers,
   })
 
 const body = { type: "track", payload: { name: "searched" } }
@@ -90,4 +92,50 @@ it("gives up without throwing when OpenPanel stays away", async () => {
   await relay()({ body, headers: {} })
   expect(received).toHaveLength(3)
   expect(error).toHaveBeenCalledOnce()
+})
+
+it("adds the configured headers to every attempt, over those of the visitor", async () => {
+  answers = [503]
+  await relay({ "X-Service-Token": "token", "User-Agent": "relay" })({
+    body,
+    headers: {
+      "x-service-token": "forged",
+      "user-agent": "Mozilla/5.0",
+      origin: "https://shop.example",
+    },
+  })
+
+  expect(received).toHaveLength(2)
+  for (const { headers } of received)
+    expect(headers).toMatchObject({
+      "x-service-token": "token",
+      "user-agent": "relay",
+      origin: "https://shop.example",
+      "content-type": "application/json",
+    })
+})
+
+it("does not follow a proxy to its login page with the configured headers", async () => {
+  answers = [302]
+  await relay({ "X-Service-Token": "token" })({ body, headers: {} })
+  expect(received).toHaveLength(1)
+  expect(error).toHaveBeenCalledOnce()
+})
+
+it("sends without a header that is not valid, and never logs its value", async () => {
+  answers = [500, 500, 500]
+  await relay({
+    "X-Service-Token": "hidden",
+    "X-Broken": "hidden\nvalue",
+    "User-Agent": undefined as never,
+    "X-Control": "hidden\u0001",
+    "X-From-File": "token\n",
+  })({ body, headers: { "user-agent": "forged" } })
+  expect(received).toHaveLength(3)
+  expect(received[0]?.headers["user-agent"]).not.toBe("forged")
+  expect(received[0]?.headers["x-from-file"]).toBe("token")
+  expect(error).toHaveBeenCalledTimes(4)
+  expect(error.mock.calls[0]?.[0]).toContain('"X-Broken"')
+  expect(error.mock.calls[1]?.[0]).toContain('"User-Agent"')
+  expect(inspect(error.mock.calls)).not.toContain("hidden")
 })

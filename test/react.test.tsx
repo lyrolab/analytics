@@ -10,11 +10,13 @@ import {
 } from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import {
+  type BeforeSend,
   createTestProvider,
   defineEvent,
   type Message,
   type TestProvider,
 } from "../src/index.js"
+import { openPanel } from "../src/openpanel/index.js"
 import {
   AnalyticsProvider,
   type AnalyticsProviderProps,
@@ -175,6 +177,48 @@ it("applies the beforeSend of the last render", async () => {
   await userEvent.click(screen.getByRole("button"))
   await settle()
   expect(summary()).toEqual(["added p1 by changed"])
+})
+
+it("sends OpenPanel the route alone when beforeSend asks for it", async () => {
+  const beforeSend: BeforeSend = (message) =>
+    message.page ? { ...message, page: { route: message.page.route } } : message
+  const sent: string[] = []
+  vi.stubGlobal("fetch", async (_url: string, { body }: RequestInit) => {
+    sent.push(String(body))
+    return new Response("{}")
+  })
+  vi.spyOn(document, "referrer", "get").mockReturnValue(
+    "https://search.example/",
+  )
+  document.title = "Ada"
+  const visit = async (props: Partial<AnalyticsProviderProps>) => {
+    sent.length = 0
+    const { unmount } = render(
+      <App provider={openPanel({ clientId: "client" })} {...props}>
+        <Page route="/customers/$id" url="/customers/42?q=lamp" />
+        <View id="p1" />
+      </App>,
+    )
+    await settle()
+    unmount()
+    return sent.map((body) => JSON.parse(body).payload.properties)
+  }
+
+  const page = {
+    __path: "http://localhost:3000/customers/42?q=lamp",
+    __title: "Ada",
+    __referrer: "https://search.example/",
+  }
+  expect(await visit({})).toEqual([
+    { route: "/customers/$id", ...page },
+    { id: "p1", ...page },
+  ])
+  expect(await visit({ beforeSend })).toEqual([
+    { route: "/customers/$id", __path: "/customers/$id" },
+    { id: "p1", __path: "/customers/$id" },
+  ])
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it("counts a dialog every time it opens", async () => {
