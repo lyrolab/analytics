@@ -82,6 +82,11 @@ export class Visitor {
   private isLoading = false
   private held: Held[] = []
   private readonly identities = new Map<object, PartialIdentity>()
+  /** The ids given without `pending`. One that only ever was `pending` may turn out to be wrong. */
+  private readonly confirmed = {
+    users: new Set<string>(),
+    groups: new Set<string>(),
+  }
   private reportedUser = ""
   private readonly reportedGroups = new Map<string, string>()
   private readonly outbox = new Outbox({
@@ -191,6 +196,20 @@ export class Visitor {
     return { user, pending, groups: [...groups.values()] }
   }
 
+  /** Forgets the previous person once nothing is `pending`, not while their session is checked again. */
+  private confirm(): void {
+    const { users, groups } = this.confirmed
+    if (!this.identity().pending) {
+      users.clear()
+      groups.clear()
+    }
+    for (const identity of this.identities.values()) {
+      if (identity.pending) continue
+      if (identity.user) users.add(identity.user.id)
+      for (const group of identity.groups ?? []) groups.add(group.id)
+    }
+  }
+
   private isReporting(): boolean {
     return this.outbox.provider !== null && this.consent !== "denied"
   }
@@ -219,10 +238,13 @@ export class Visitor {
 
   private context() {
     const { user, groups } = this.identity()
+    const { confirmed } = this
     return {
       timestamp: new Date(),
-      userId: user?.id ?? null,
-      groupIds: groups.map((group) => group.id),
+      userId: user && confirmed.users.has(user.id) ? user.id : null,
+      groupIds: groups
+        .map((group) => group.id)
+        .filter((id) => confirmed.groups.has(id)),
       page: this.page,
     }
   }
@@ -242,10 +264,21 @@ export class Visitor {
 
   /** Tells who the person is once known, before the events that waited for it. */
   private reportIdentity(): void {
+    this.confirm()
     const { user, groups, pending } = this.identity()
-    if (pending || !this.isReporting()) return
+    if (!this.isReporting()) return
     const context = this.context()
+    if (pending) {
+      // The user can be known before their groups are.
+      const { userId, groupIds } = context
+      if (userId !== null)
+        for (const { message, unidentified } of this.held)
+          if (unidentified && message.userId === null)
+            Object.assign(message, { userId, groupIds })
+      return
+    }
     const firstOwn = this.identifyHeld(context)
+    for (const held of this.held) held.unidentified = false
     const messages: Message[] = []
     for (const group of groups.filter(isGroupProfile)) {
       const content = contentOf(group)
@@ -277,7 +310,6 @@ export class Visitor {
     const own = waiting.filter(
       ({ message }) => message.userId === null || message.userId === userId,
     )
-    for (const held of waiting) held.unidentified = false
     for (const { message } of own) Object.assign(message, { userId, groupIds })
     return own[0] ? this.held.indexOf(own[0]) : -1
   }

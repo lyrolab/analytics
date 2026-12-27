@@ -1,5 +1,6 @@
 import { inspect } from "node:util"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { OpenPanel } from "@openpanel/sdk"
 import type { Message } from "../src/index.js"
 import { openPanel, type OpenPanelOptions } from "../src/openpanel/index.js"
 import { withoutSecrets } from "../src/openpanel/page-address.js"
@@ -8,21 +9,27 @@ const requests: {
   url: string
   headers: Headers
   body: unknown
+  method?: string
+  keepalive?: boolean
   redirect?: RequestRedirect
 }[] = []
 let answers: number[]
+let answer: string | null
 
 beforeEach(() => {
   requests.length = 0
   answers = []
+  answer = "{}"
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     requests.push({
       url,
       headers: new Headers(init.headers),
       body: JSON.parse(String(init.body)),
+      method: init.method,
+      keepalive: init.keepalive,
       redirect: init.redirect,
     })
-    return new Response("{}", { status: answers.shift() ?? 200 })
+    return new Response(answer, { status: answers.shift() ?? 200 })
   })
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -263,6 +270,89 @@ it("sends without a header that is not valid, and never logs its value", async (
   expect(inspect(error.mock.calls)).toContain("X-Broken")
   expect(inspect(error.mock.calls)).not.toContain("hidden")
   error.mockRestore()
+})
+
+it("sends exactly what OpenPanel's own SDK does", async () => {
+  const options = {
+    clientId: "client",
+    clientSecret: "secret",
+    apiUrl: "https://api.shop.example/insights",
+  }
+  const payload = {
+    type: "track" as const,
+    payload: { name: "searched", properties: event.properties },
+  }
+  await new OpenPanel(options).send(payload)
+  await send({ ...context(), type: "track", event }, options)
+  await new OpenPanel({ clientId: "client" }).send(payload)
+  await send({ ...context(), type: "track", event })
+
+  const [theirs, ours, theirsByDefault, oursByDefault] = requests.map(
+    ({ headers, redirect: _, ...request }) => ({
+      ...request,
+      headers: [...headers],
+    }),
+  )
+  expect(ours).toEqual(theirs)
+  expect(oursByDefault).toEqual(theirsByDefault)
+})
+
+it("says once that OpenPanel refuses the client, with what to check and no secret", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {})
+  answers = [401, 401, 200, 401]
+  const provider = openPanel({
+    clientId: "hidden-client",
+    clientSecret: "hidden-secret",
+    headers: { "X-Service-Token": "hidden-token" },
+  })
+  for (let sent = 0; sent < 4; sent += 1)
+    await provider.send({ ...context(), type: "track", event })
+
+  expect(requests).toHaveLength(4)
+  expect(error).toHaveBeenCalledOnce()
+  expect(error.mock.calls[0]?.[0]).toMatch(/401.*client id.*secret.*domain/)
+  expect(inspect(error.mock.calls)).not.toContain("hidden")
+  error.mockRestore()
+})
+
+it.each([200, 201, 202, 204])(
+  "takes an empty answer %i for a success",
+  async (status) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    answers = [status]
+    answer = null
+    await send({ ...context(), type: "track", event })
+    expect(requests).toHaveLength(1)
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  },
+)
+
+it("does not take a page answered in place of OpenPanel for a success", async () => {
+  vi.useFakeTimers()
+  const error = vi.spyOn(console, "error").mockImplementation(() => {})
+  answer = "<html>Sign in</html>"
+  const sent = send({ ...context(), type: "track", event })
+  await vi.runAllTimersAsync()
+  await sent
+  expect(error).toHaveBeenCalledOnce()
+  error.mockRestore()
+  vi.useRealTimers()
+})
+
+it("gives up without throwing when OpenPanel stays away", async () => {
+  vi.useFakeTimers()
+  const error = vi.spyOn(console, "error").mockImplementation(() => {})
+  answers = [500, 500, 500, 500]
+  const start = Date.now()
+  const sent = send({ ...context(), type: "track", event })
+  await vi.runAllTimersAsync()
+  await sent
+  expect(requests).toHaveLength(4)
+  expect(Date.now() - start).toBe(500 + 1000 + 2000)
+  expect(error).toHaveBeenCalledOnce()
+  error.mockRestore()
+  vi.useRealTimers()
 })
 
 it("still sends when the user agent cannot be read", async () => {

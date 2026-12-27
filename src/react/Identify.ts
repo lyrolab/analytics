@@ -5,7 +5,8 @@ import { VisitorContext } from "./AnalyticsProvider.js"
 export interface IdentifyProps extends Identity {
   /**
    * `true` while the user or the groups are loading: events wait for them.
-   * If the person leaves first, the events are sent without a user.
+   * A user given meanwhile, such as that of a cached session, is only used once it is confirmed.
+   * If the person leaves first, the events are sent without a user, unless it was known before.
    */
   pending?: boolean
 }

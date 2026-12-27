@@ -150,6 +150,7 @@
     "@nestjs/common": "^11.2.15",
     "@nestjs/core": "^11.2.15",
     "@nestjs/platform-express": "^11.2.15",
+    "@openpanel/sdk": "^1.4.0",
     "@tanstack/react-router": "^1.172.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
@@ -176,8 +177,5 @@
     "typescript": "~6.0.3",
     "vite": "^8.4.6",
     "vitest": "^4.1.12"
-  },
-  "dependencies": {
-    "@openpanel/sdk": "^1.4.0"
   }
 }
