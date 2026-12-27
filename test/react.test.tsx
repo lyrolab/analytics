@@ -466,6 +466,124 @@ it("never gives what one person did to the next one, however long it waits", asy
   ])
 })
 
+it.each<[string, IdentifyProps | null, string[]]>([
+  ["the wait ends without anyone", null, ["added p1 by anonymous"]],
+  ["nobody is there", { user: null }, ["added p1 by anonymous"]],
+  [
+    "it is someone else",
+    { user: { id: "u2" } },
+    ["identify u2 in []", "added p1 by u2"],
+  ],
+  [
+    "it is them",
+    { user: { id: "cached" }, groups: [{ id: "g1" }] },
+    ["identify cached in [g1]", "added p1 by cached"],
+  ],
+])(
+  "gives nothing to a user who is still to be confirmed: %s",
+  async (_case, outcome, expected) => {
+    const cached = { user: { id: "cached" }, groups: [{ id: "g1" }] }
+    const tree = (identity: IdentifyProps | null) => (
+      <App>
+        {identity && <Identify {...identity} />}
+        <AddButton />
+      </App>
+    )
+    const { rerender } = render(tree({ ...cached, pending: true }))
+    await userEvent.click(screen.getByRole("button"))
+    await settle()
+    expect(analytics.messages).toEqual([])
+
+    rerender(tree(outcome))
+    await settle()
+    expect(summary()).toEqual(expected)
+    expect(analytics.messages.at(-1)?.groupIds).toEqual(
+      expected.at(-1)?.endsWith("cached") ? ["g1"] : [],
+    )
+  },
+)
+
+it("names nobody who is still to be confirmed when the person leaves", async () => {
+  render(
+    <App>
+      <Identify user={{ id: "cached" }} groups={[{ id: "g1" }]} pending />
+      <AddButton />
+    </App>,
+  )
+  await userEvent.click(screen.getByRole("button"))
+  dispatchEvent(new Event("pagehide"))
+  await settle()
+  expect(summary()).toEqual(["added p1 by anonymous"])
+  expect(analytics.messages[0]?.groupIds).toEqual([])
+})
+
+it.each<[string, IdentifyProps | null]>([
+  ["leaves", null],
+  ["signs out", { user: null }],
+  ["is replaced", { user: { id: "u2" } }],
+])(
+  "gives an event to the user confirmed before their groups, even if the person then %s",
+  async (_case, next) => {
+    const tree = (user: IdentifyProps, groups: IdentifyProps) => (
+      <App>
+        <Identify {...user} />
+        <Identify {...groups} />
+        <AddButton />
+      </App>
+    )
+    const u1 = { user: { id: "u1" } }
+    const { rerender } = render(
+      tree({ ...u1, pending: true }, { pending: true }),
+    )
+    await userEvent.click(screen.getByRole("button"))
+    rerender(tree(u1, { pending: true }))
+    await settle()
+    if (next) {
+      rerender(tree(next, { pending: true }))
+      await settle()
+      rerender(tree(next, {}))
+    } else dispatchEvent(new Event("pagehide"))
+    await settle()
+    expect(summary()).toContain("added p1 by u1")
+  },
+)
+
+it("forgets a user who signed out, even if a cached session names them again", async () => {
+  const tree = (identity: IdentifyProps) => (
+    <App>
+      <Identify {...identity} />
+      <AddButton />
+    </App>
+  )
+  const { rerender } = render(tree({ user: { id: "u1" } }))
+  await settle()
+  rerender(tree({ user: null }))
+  await settle()
+  rerender(tree({ user: { id: "u1" }, pending: true }))
+  await userEvent.click(screen.getByRole("button"))
+  rerender(tree({ user: null }))
+  await settle()
+  expect(summary()).toEqual(["identify u1 in []", "added p1 by anonymous"])
+})
+
+it("keeps the user it knew while their session is checked again", async () => {
+  const u1 = { user: { id: "u1" }, groups: [{ id: "g1" }] }
+  const tree = (key: string, identity: IdentifyProps) => (
+    <App>
+      <Identify key={key} {...identity} />
+      <AddButton />
+    </App>
+  )
+  const { rerender } = render(tree("layout", u1))
+  await settle()
+  rerender(tree("other layout", { ...u1, pending: true }))
+  await userEvent.click(screen.getByRole("button"))
+  rerender(tree("other layout", { user: null }))
+  await settle()
+  expect(summary()).toEqual(["identify u1 in [g1]", "added p1 by u1"])
+  expect(analytics.messages.at(-1)?.groupIds).toEqual(["g1"])
+})
+
 it("keeps what was done before signing in anonymous, and follows sign-in and sign-out", async () => {
   const tree = (user: IdentifyProps["user"]) => (
     <App>

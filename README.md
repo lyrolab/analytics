@@ -66,7 +66,7 @@ function Root() {
 }
 ```
 
-In the OpenPanel project, allow the domain of the app. The client id is public. The client secret is not: keep it on servers. If nothing arrives, look for a refused request: OpenPanel answers 401 to an unknown client or domain, and its SDK does not log it.
+In the OpenPanel project, allow the domain of the app. The client id is public. The client secret is not: keep it on servers. If OpenPanel refuses the client, the secret or the domain with a 401, `openPanel` logs one error with what to check.
 
 In development, `provider={null}` sends nothing and `provider={{ send: console.log }}` shows everything in the console. Without an `AnalyticsProvider` nothing is reported, so components can be tested on their own.
 
@@ -117,7 +117,9 @@ Both report once, however many times the component renders. `null` waits, for a 
 useTrackView(open ? sizeGuideOpened() : null)
 ```
 
-Each opening counts, and so does each product when the router goes from one product page to the next. For a panel that shows one item after another on the same page, give it a `key`:
+Each opening counts, and so does each product when the router goes from one product page to the next. `useTrackView` follows mounting: a panel that remounts on a resize counts again, and one that mounts already open counts too. When that matters, report from the handler that opens it.
+
+For a panel that shows one item after another on the same page, give it a `key`:
 
 ```tsx
 <OrderPanel key={order.id} order={order} />
@@ -177,7 +179,7 @@ There is no central list to update. Properties are anything JSON can hold. OpenP
 
 - Only `id` is required, for a user and for a group. The rest is stored on their profile, so leave out what you do not want stored.
 - `user={null}` is an anonymous visitor, and so is an app without `<Identify />`. OpenPanel still has their sessions and funnels. It takes them for a new visitor the next day, unless `openPanel()` gets a `deviceId`: a function returning a random id that you store on the device.
-- `pending` keeps events in memory until the user is known, so the first page is not reported as anonymous. Use a loading flag, which ends even when the request fails.
+- `pending` keeps events in memory until the user is known, so the first page is not reported as anonymous. Use a loading flag, which ends even when the request fails. A `user` given meanwhile, from a cached session for example, gets no event until they are confirmed: once without `pending`.
 - Several can be mounted: one in the root for the user, one in a signed-in layout for the organisation. If only a layout knows the user, put it at the top of that layout, above any `Suspense`.
 
 ## Consent
@@ -328,6 +330,7 @@ import type { Request } from "express"
 export class InsightsController {
   private readonly relay = openPanelRelay({
     apiUrl: process.env.OPENPANEL_API_URL!,
+    clientId: process.env.OPENPANEL_CLIENT_ID!,
   })
 
   @Post("track")
@@ -342,6 +345,8 @@ export class InsightsController {
 openPanel({ clientId, apiUrl: "https://api.shop.example/insights" })
 ```
 
+The relay sends every event for its own `clientId`, whatever the visitor's says. Without it, anyone could write to another project of that OpenPanel through your server. If it is given but empty, the relay logs an error and sends nothing. An app with a client of its own, such as a native one, needs a relay of its own.
+
 The route is yours, with its rate limit and access rules. It must accept signed-out visitors and, on another domain than the app, allow that domain with CORS. Behind a proxy, set Express's `trust proxy` so that `request.ip` is the visitor's.
 
 If OpenPanel itself is behind a proxy that asks for headers, such as a service token, give them to the relay:
@@ -349,6 +354,7 @@ If OpenPanel itself is behind a proxy that asks for headers, such as a service t
 ```ts
 openPanelRelay({
   apiUrl: process.env.OPENPANEL_API_URL!,
+  clientId: process.env.OPENPANEL_CLIENT_ID!,
   headers: { "X-Service-Token": process.env.SERVICE_TOKEN! },
 })
 ```
@@ -372,7 +378,19 @@ await userEvent.click(screen.getByRole("button"))
 expect(analytics.events).toEqual([addedToCart({ product_id: "p1" })])
 ```
 
-Several events reported at once arrive one after the other: wait for the last one with `waitFor`. `createTestProvider()` works in `AnalyticsModule.forRoot` too.
+Several events reported at once arrive one after the other: wait for the last one with `waitFor`. `events` is a new array at each read, so read it when asserting and do not destructure it. `createTestProvider()` works in `AnalyticsModule.forRoot` too.
+
+## pnpm workspaces
+
+Next to a mobile app, pnpm 9 and 10 link Expo Router, and React Native with it, to the web apps and servers that use this library. A lockfile written by them keeps the link. If the mobile app does not use the library, remove it with an override:
+
+```yaml
+# pnpm-workspace.yaml, or "pnpm.overrides" in the root package.json for pnpm 9 and early 10
+overrides:
+  "@lyrolab/analytics>expo-router": "-"
+```
+
+If the mobile app uses it too, leave the override out, since `/expo-router` needs that link. pnpm 11 with a new lockfile links Expo Router to the mobile app only.
 
 ## Requirements
 

@@ -29,10 +29,14 @@ beforeEach(async () => {
 })
 afterEach(() => server.close())
 
-const relay = (headers?: Record<string, string>) =>
+const relay = (
+  headers?: Record<string, string>,
+  client?: { clientId?: string },
+) =>
   openPanelRelay({
     apiUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`,
     headers,
+    ...client,
   })
 
 const body = { type: "track", payload: { name: "searched" } }
@@ -138,4 +142,42 @@ it("sends without a header that is not valid, and never logs its value", async (
   expect(error.mock.calls[0]?.[0]).toContain('"X-Broken"')
   expect(error.mock.calls[1]?.[0]).toContain('"User-Agent"')
   expect(inspect(error.mock.calls)).not.toContain("hidden")
+})
+
+it("sends for its own client on every attempt, whatever the visitor or the headers say", async () => {
+  answers = [503]
+  await relay(
+    { "OpenPanel-Client-Id": "configured" },
+    { clientId: "own" },
+  )({
+    body: { ...body, clientId: "forged" },
+    headers: { "openpanel-client-id": "forged" },
+  })
+  expect(received).toHaveLength(2)
+  for (const { headers } of received)
+    expect(headers["openpanel-client-id"]).toBe("own")
+})
+
+// OpenPanel reads the client from the body when the header is missing.
+it.each([undefined, "", " ", "hidden\nvalue"])(
+  "sends nothing when its client id is %j",
+  async (clientId) => {
+    await relay(
+      {},
+      { clientId },
+    )({
+      body: { ...body, clientId: "forged" },
+      headers: { "openpanel-client-id": "forged" },
+    })
+    expect(received).toEqual([])
+    expect(error.mock.calls.at(-1)?.[0]).toContain("client id")
+    expect(inspect(error.mock.calls)).not.toContain("hidden")
+  },
+)
+
+it("still follows OpenPanel to another address without headers of its own", async () => {
+  answers = [307]
+  await relay(undefined, { clientId: "own" })({ body, headers: {} })
+  expect(received.map(({ url }) => url)).toEqual(["/api/track", "/login"])
+  expect(error).not.toHaveBeenCalled()
 })

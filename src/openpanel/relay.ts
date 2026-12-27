@@ -23,6 +23,7 @@ const FORWARDED = [
   "sec-fetch-mode",
   "sec-fetch-site",
 ]
+const CLIENT_ID = "openpanel-client-id"
 const ATTEMPTS = 3
 const RETRY_AFTER_MS = 500
 const TIMEOUT_MS = 10_000
@@ -34,15 +35,30 @@ const wait = (delay: number) =>
  * Forwards what browsers send to an OpenPanel they cannot reach, with the visitor's
  * address and browser headers. Retries, never throws and adds no secret but your `headers`.
  */
-export function openPanelRelay({
-  apiUrl,
-  headers: configured,
-}: {
+export function openPanelRelay(options: {
   apiUrl: string
+  /**
+   * The only client the relay sends for, whatever the visitor asks. Without it, a visitor chooses
+   * the project they write to. Given but empty, nothing is sent.
+   */
+  clientId?: string
   /** Added to every request, over those of the visitor. For a proxy in front of OpenPanel. */
   headers?: Record<string, string>
 }): (request: RelayRequest) => Promise<void> {
-  const added = configured && usableHeaders(configured)
+  const { apiUrl, headers: configured } = options
+  const added = usableHeaders(configured ?? {})
+  // An environment variable that is not set must not open the relay to every client.
+  if ("clientId" in options) {
+    const own = usableHeaders({ [CLIENT_ID]: options.clientId ?? "" })
+    const clientId = own.get(CLIENT_ID)
+    if (!clientId) {
+      console.error(
+        "[analytics] The relay sends nothing: its client id is missing or not valid.",
+      )
+      return async () => {}
+    }
+    added.set(CLIENT_ID, clientId)
+  }
   // Even one that is left out is not the visitor's to set.
   const reserved = Object.keys(configured ?? {}).map((name) =>
     name.toLowerCase(),
@@ -55,7 +71,7 @@ export function openPanelRelay({
       if (value) forwarded.set(name, String(value))
     }
     if (ip) forwarded.set("openpanel-client-ip", ip)
-    added?.forEach((value, name) => forwarded.set(name, value))
+    added.forEach((value, name) => forwarded.set(name, value))
     const content = typeof body === "string" ? body : JSON.stringify(body)
 
     for (let attempt = 1; ; attempt += 1) {
@@ -66,7 +82,7 @@ export function openPanelRelay({
           headers: forwarded,
           body: content,
           // A login page must neither receive the headers nor pass for OpenPanel.
-          redirect: added ? "manual" : "follow",
+          redirect: configured ? "manual" : "follow",
           signal: AbortSignal.timeout(TIMEOUT_MS),
         })
         await response.body?.cancel()
